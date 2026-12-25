@@ -155,10 +155,17 @@ class MessageCreateView(ApiView):
         )
         services.broadcast_message(message)
 
-        # Notify other members (skip if they're likely online — still queued)
-        from apps.notifications.services import notify_message
-        for member in conv.members.filter(is_active=True).exclude(user=request.user):
-            notify_message(member.user, request.user, conv.id, data.get("body", ""))
+        # Notifications are secondary to message persistence. Queue failures
+        # must not make a committed, billable message look unsent to the client.
+        try:
+            from apps.notifications.services import notify_message
+            for member in conv.members.filter(is_active=True).exclude(user=request.user):
+                notify_message(member.user, request.user, conv.id, data.get("body", ""))
+        except Exception:
+            logger.exception(
+                "Message %s was saved, but notification delivery could not be queued",
+                message.pk,
+            )
 
         return api_response(
             {"message": MessageSerializer(message, context={"request": request}).data},
