@@ -176,17 +176,24 @@ def broadcast_message(message: Message) -> None:
 
     from rest_framework.utils.encoders import JSONEncoder
 
-    channel_layer = get_channel_layer()
-    if channel_layer is None:
-        return
-    from apps.messaging.serializers import MessageSerializer
-    payload = {
-        "type": "chat.message",
-        "message": json.loads(json.dumps(MessageSerializer(message).data, cls=JSONEncoder)),
-    }
-    async_to_sync(channel_layer.group_send)(
-        f"conversation_{message.conversation_id}", payload
-    )
+    try:
+        channel_layer = get_channel_layer()
+        if channel_layer is None:
+            logger.warning("Message %s persisted but no channel layer is configured", message.pk)
+            return
+        from apps.messaging.serializers import MessageSerializer
+        payload = {
+            "type": "chat.message",
+            "message": json.loads(json.dumps(MessageSerializer(message).data, cls=JSONEncoder)),
+        }
+        async_to_sync(channel_layer.group_send)(
+            f"conversation_{message.conversation_id}", payload
+        )
+    except Exception:
+        # Message persistence and billing have already committed. A transient
+        # Redis/channel-layer failure must not turn a successful send into an
+        # apparent API failure that encourages a duplicate client retry.
+        logger.exception("Message %s persisted but realtime broadcast failed", message.pk)
 
 
 def mark_read(user, conversation) -> int:
