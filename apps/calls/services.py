@@ -106,6 +106,11 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
         status__in=[CallStatus.INITIATED, CallStatus.RINGING, CallStatus.ACTIVE]
     ).filter(Q(caller=user, callee=callee) | Q(caller=callee, callee=user)).first()
     if live:
+        # Retrying the same outgoing request should resume the existing
+        # ringing session, not create a duplicate or strand the caller.
+        if live.status == CallStatus.RINGING and live.caller_id == user.pk:
+            _notify_user(callee, {"type": "call.invite", "call": _serialize(live)})
+            return live
         raise ValidationError({"detail": "A call with this member is already in progress."})
 
     call = CallSession.objects.create(
