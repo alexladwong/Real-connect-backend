@@ -42,6 +42,10 @@ def _apply(wallet: Wallet, *, amount: int, tx_type: str, idempotency_key: str,
     if WalletTransaction.objects.filter(idempotency_key=idempotency_key).exists():
         return None
     wallet = Wallet.objects.select_for_update().get(pk=wallet.pk)
+    # Recheck after acquiring the wallet lock: concurrent retries may have
+    # passed the first existence check before the other transaction committed.
+    if WalletTransaction.objects.filter(idempotency_key=idempotency_key).exists():
+        return None
     new_balance = wallet.balance + amount
     if new_balance < 0:
         raise InsufficientBalance(wallet.balance, -amount)
