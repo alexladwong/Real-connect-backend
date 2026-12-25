@@ -235,7 +235,13 @@ def bill_call_usage(call: CallSession, *, now=None) -> bool:
     """Bill free audio calls by started minute. Locking the call row and a
     unique ledger key make simultaneous participant heartbeats safe."""
     call = CallSession.objects.select_for_update().select_related("caller").get(pk=call.pk)
-    if call.status != CallStatus.ACTIVE or not call.answered_at or call.call_type != CallType.AUDIO:
+    if call.status != CallStatus.ACTIVE:
+        return True
+
+    now = now or timezone.now()
+    if not call.answered_at or call.call_type != CallType.AUDIO:
+        call.updated_at = now
+        call.save(update_fields=["updated_at"])
         return True
 
     from apps.subscriptions.services import user_has_entitlement
@@ -243,9 +249,9 @@ def bill_call_usage(call: CallSession, *, now=None) -> bool:
 
     paid_audio, _value = user_has_entitlement(call.caller, "audio_calls")
     if paid_audio:
+        call.updated_at = now
+        call.save(update_fields=["updated_at"])
         return True
-
-    now = now or timezone.now()
     elapsed = max(0, (now - call.answered_at).total_seconds())
     required_minutes = max(1, ceil(elapsed / 60))
     while call.billed_minutes < required_minutes:
