@@ -1,9 +1,12 @@
 """Discovery and matchmaking tests."""
+from datetime import date
+
 import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import AccountStatus, User
+from apps.accounts.services import register_user
 from apps.matchmaking.models import Match, MatchStatus, Swipe
 from apps.profiles.models import Profile, ProfileVisibility
 from apps.safety.models import Block
@@ -33,6 +36,18 @@ def authed(email="me@example.com"):
     resp = client.post("/api/v1/auth/login/", {"email": email, "password": PASSWORD}, format="json")
     assert resp.status_code == 200, resp.content
     return client, User.objects.get(email=email)
+
+
+def test_registration_creates_a_discoverable_profile():
+    user = register_user(
+        email="new-registration@example.com",
+        password=PASSWORD,
+        display_name="New Registration",
+        date_of_birth=date(1995, 1, 1),
+    )
+    profile = Profile.objects.get(user=user)
+    assert profile.is_discoverable is True
+    assert profile.visibility == ProfileVisibility.PUBLIC
 
 
 def test_discovery_feed_excludes_self_and_lists_others():
