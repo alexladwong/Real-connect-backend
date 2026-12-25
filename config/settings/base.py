@@ -176,6 +176,13 @@ SPECTACULAR_SETTINGS = {
 }
 
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])
+# The web app sends Idempotency-Key on message sends; it must survive preflight.
+from corsheaders.defaults import default_headers  # noqa: E402
+
+CORS_ALLOW_HEADERS = env.list(
+    "CORS_ALLOW_HEADERS",
+    default=[*default_headers, "idempotency-key"],
+)
 # Cookie-auth POSTs from the web app carry an Origin header; Django's CSRF
 # origin check needs the same allowlist or every mutation 403s.
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=CORS_ALLOWED_ORIGINS)
