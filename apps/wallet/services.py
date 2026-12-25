@@ -93,7 +93,7 @@ def award_registration_reward(user, *, amount: int | None = None) -> WalletTrans
 
 def spend(*, user, action_key: str, reference: str = "",
           idempotency_key: str | None = None, description: str = "",
-          actor=None) -> tuple[WalletTransaction | None, int]:
+          actor=None, metadata_safe: dict | None = None) -> tuple[WalletTransaction | None, int]:
     """Debit points for a configured action. Returns (tx, cost)."""
     cost_obj = ActionCost.objects.filter(key=action_key, is_active=True).first()
     if not cost_obj:
@@ -104,7 +104,7 @@ def spend(*, user, action_key: str, reference: str = "",
         wallet, amount=-cost_obj.cost_points, tx_type=TransactionType.SPEND,
         idempotency_key=key, reference=reference,
         description=description or f"{cost_obj.label} ({cost_obj.cost_points} pts)",
-        actor=actor, metadata_safe={"action": action_key, "cost": cost_obj.cost_points},
+        actor=actor, metadata_safe={"action": action_key, "cost": cost_obj.cost_points, **(metadata_safe or {})},
     )
     return tx, cost_obj.cost_points
 
