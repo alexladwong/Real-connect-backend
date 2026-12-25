@@ -423,3 +423,26 @@ def test_new_call_expires_active_session_without_recent_heartbeat():
     assert active.end_reason == "signaling_timeout"
     assert next_call.status == CallStatus.RINGING
     assert next_call.pk != active.pk
+
+
+def test_incoming_call_creates_durable_in_app_notification(django_capture_on_commit_callbacks):
+    from apps.calls import services as call_services
+    from apps.notifications.models import Notification
+    from apps.subscriptions.models import MembershipPlan
+
+    caller, callee = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=caller, plan=premium, provider="stripe")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        call = call_services.start_call(caller, str(callee.id), call_type="video")
+
+    notification = Notification.objects.filter(
+        user=callee,
+        type="system",
+        data__call_id=str(call.pk),
+        data__event="invite",
+    ).first()
+    assert notification is not None
+    assert notification.title == "Incoming video call"
+    assert notification.data["kind"] == "call"
