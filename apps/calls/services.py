@@ -82,8 +82,27 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
     if not _can_call(user, callee):
         raise PermissionDenied({"detail": "You can only call matched members."})
 
+    # A browser may lose its signaling socket after the API creates the call.
+    # Expire abandoned ringing sessions for this pair before enforcing the
+    # one-live-call rule. Active calls are never auto-expired here.
+    from datetime import timedelta
+
+    stale_cutoff = timezone.now() - timedelta(seconds=60)
+    stale_calls = list(
+        CallSession.objects.select_for_update().filter(
+            status__in=[CallStatus.INITIATED, CallStatus.RINGING],
+            started_at__lt=stale_cutoff,
+        ).filter(Q(caller=user, callee=callee) | Q(caller=callee, callee=user))
+    )
+    for stale_call in stale_calls:
+        stale_call.status = CallStatus.MISSED
+        stale_call.ended_at = timezone.now()
+        stale_call.end_reason = "no_answer"
+        stale_call.save(update_fields=["status", "ended_at", "end_reason", "updated_at"])
+        notify_call(stale_call, "missed")
+
     # One live call per pair at a time.
-    live = CallSession.objects.filter(
+    live = CallSession.objects.select_for_update().filter(
         status__in=[CallStatus.INITIATED, CallStatus.RINGING, CallStatus.ACTIVE]
     ).filter(Q(caller=user, callee=callee) | Q(caller=callee, callee=user)).first()
     if live:
