@@ -93,11 +93,11 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
             await self._end_on_disconnect()
 
     async def receive_json(self, content, **kwargs):
-        if content.get("type") == "call.heartbeat":
-            await self._touch_call()
-            return
         if _rate_limited(f"call:{self.user.pk}"):
             await self.send_json({"type": "error", "code": "rate_limited"})
+            return
+        if content.get("type") == "call.heartbeat":
+            await self._touch_call()
             return
         action = content.get("type")
         allowed = {"call.offer", "call.answer", "call.ice", "call.hangup", "call.reject"}
