@@ -45,19 +45,43 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
             return
 
         self.room_group = f"conversation_{self.conversation_id}"
+        self._typing_active = False
+        self._typing_sent_at = 0.0
         await self.channel_layer.group_add(self.room_group, self.channel_name)
         await self.accept()
 
     async def disconnect(self, code):
         if hasattr(self, "room_group"):
+            # Best-effort typing-stop so peers clear the indicator promptly;
+            # clients also expire typing state on a short timeout.
+            if self._typing_active and time.monotonic() - self._typing_sent_at < 15:
+                try:
+                    await self.channel_layer.group_send(
+                        self.room_group,
+                        {
+                            "type": "chat.typing",
+                            "user_id": str(self.user.id),
+                            "conversation_id": str(self.conversation_id),
+                            "is_typing": False,
+                        },
+                    )
+                except Exception:
+                    logger.warning("Typing stop broadcast failed on disconnect", exc_info=True)
             await self.channel_layer.group_discard(self.room_group, self.channel_name)
 
     async def receive_json(self, content, **kwargs):
+        action = content.get("type")
+        if action == "chat.typing":
+            # Typing is ephemeral: it never touches the DB, so it gets its own
+            # bucket and is silently dropped when throttled.
+            if _rate_limited(f"{self.user.id}:typing"):
+                return
+            await self._handle_typing(content.get("is_typing", True) is not False)
+            return
         if _rate_limited(str(self.user.id)):
             await self.send_json({"type": "error", "code": "rate_limited"})
             return
 
-        action = content.get("type")
         if action == "chat.send":
             await self._handle_send(content)
         elif action == "chat.read":
@@ -66,7 +90,46 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
             await self.send_json({"type": "error", "code": "unknown_action"})
 
     async def chat_message(self, event):
-        await self.send_json(event["message"] | {"type": "chat.message"})
+        await self._safe_send(event["message"] | {"type": "chat.message"})
+
+    async def chat_read(self, event):
+        await self._safe_send({
+            "type": "chat.read",
+            "user_id": event.get("user_id"),
+        })
+
+    async def chat_typing(self, event):
+        await self._safe_send({
+            "type": "chat.typing",
+            "user_id": event["user_id"],
+            "conversation_id": event.get("conversation_id"),
+            "is_typing": event.get("is_typing", True),
+        })
+
+    async def _safe_send(self, payload):
+        """Group events can arrive while the peer socket is closing; a failed
+        send must not take down the consumer (and the connection) with it."""
+        try:
+            await self.send_json(payload)
+        except Exception:
+            logger.debug("Dropping group event for closing socket", exc_info=True)
+
+    async def _handle_typing(self, is_typing: bool):
+        self._typing_active = is_typing
+        self._typing_sent_at = time.monotonic()
+        try:
+            await self.channel_layer.group_send(
+                self.room_group,
+                {
+                    "type": "chat.typing",
+                    "user_id": str(self.user.id),
+                    "conversation_id": str(self.conversation_id),
+                    "is_typing": is_typing,
+                },
+            )
+        except Exception:
+            # Typing is best-effort; a channel-layer outage must not break chat.
+            logger.warning("Typing broadcast failed", exc_info=True)
 
     async def _handle_send(self, content):
         body = (content.get("body") or "")[:4000]

@@ -677,3 +677,172 @@ def test_call_creation_survives_channel_layer_failure(django_capture_on_commit_c
     assert Notification.objects.filter(
         user=b, data__call_id=str(call.pk), data__event="invite",
     ).exists()
+
+
+# --- billing regression coverage ---
+
+def test_premium_member_message_is_not_charged():
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+    wallet_services.credit(
+        user=a, amount=100, tx_type="promotional",
+        idempotency_key="promo:premium-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    messaging_services.send_message(conversation=conv, sender=a, body="premium hi")
+
+    assert conv.messages.count() == 1
+    assert wallet_services.balance_for(a) == 100
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
+
+
+def test_duplicate_message_idempotency_key_charges_once():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:dup-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    m1 = messaging_services.send_message(
+        conversation=conv, sender=a, body="once", idempotency_key="dup-key-1",
+    )
+    m2 = messaging_services.send_message(
+        conversation=conv, sender=a, body="once", idempotency_key="dup-key-1",
+    )
+
+    assert m1.pk == m2.pk
+    assert conv.messages.count() == 1
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 1
+    assert wallet_services.balance_for(a) == 9
+
+
+def test_free_message_successful_send_charges_exactly_one_point_with_ledger():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=5, tx_type="promotional",
+        idempotency_key="promo:ledger-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    messaging_services.send_message(conversation=conv, sender=a, body="ledger check")
+
+    wallet = wallet_services.get_or_create_wallet(a)
+    ledger_sum = sum(t.amount for t in wallet.transactions.all())
+    assert wallet.balance == ledger_sum == 4
+    spend_tx = WalletTransaction.objects.get(user=a, tx_type="spend")
+    assert spend_tx.amount == -1
+    assert spend_tx.balance_after == 4
+    assert spend_tx.metadata_safe["message_id"]
+
+
+def test_call_billing_rounds_up_started_minutes():
+    from datetime import timedelta
+    from apps.calls import services as call_services
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=30, tx_type="promotional",
+        idempotency_key="promo:rounding", description="test",
+    )
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    answered_at = call.answered_at
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 20
+
+    # 30s elapsed -> still only the first started minute.
+    call_services.bill_call_usage(call, now=answered_at + timedelta(seconds=30))
+    call.refresh_from_db()
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 20
+
+    # 61s -> second started minute billed.
+    call_services.bill_call_usage(call, now=answered_at + timedelta(seconds=61))
+    call.refresh_from_db()
+    assert call.billed_minutes == 2
+    assert wallet_services.balance_for(a) == 10
+
+    # 119s -> still two minutes (ceil rounding).
+    call_services.bill_call_usage(call, now=answered_at + timedelta(seconds=119))
+    call.refresh_from_db()
+    assert call.billed_minutes == 2
+    assert wallet_services.balance_for(a) == 10
+
+    # 121s -> third started minute.
+    call_services.bill_call_usage(call, now=answered_at + timedelta(seconds=121))
+    call.refresh_from_db()
+    assert call.billed_minutes == 3
+    assert wallet_services.balance_for(a) == 0
+
+
+def test_end_call_and_sweeper_cannot_double_bill():
+    from apps.calls import services as call_services
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=30, tx_type="promotional",
+        idempotency_key="promo:no-double", description="test",
+    )
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    call = call_services.end_call(a, call)
+
+    spend_count = WalletTransaction.objects.filter(
+        user=a, tx_type="spend", reference=str(call.pk),
+    ).count()
+    billed = call.billed_minutes
+    balance = wallet_services.balance_for(a)
+
+    call_services.sweep_stale_calls()
+    call.refresh_from_db()
+    assert call.billed_minutes == billed
+    assert wallet_services.balance_for(a) == balance
+    assert WalletTransaction.objects.filter(
+        user=a, tx_type="spend", reference=str(call.pk),
+    ).count() == spend_count
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_spends_cannot_overdraw_same_balance():
+    import threading
+
+    a = make_user("conc@example.com")
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:conc-seed", description="test",
+    )
+
+    results = []
+    barrier = threading.Barrier(2)
+
+    def worker(key):
+        barrier.wait()
+        try:
+            wallet_services.spend(
+                user=a, action_key="audio_call_minute",
+                reference="race", idempotency_key=key,
+            )
+            results.append("ok")
+        except wallet_services.InsufficientBalance:
+            results.append("insufficient")
+
+    threads = [threading.Thread(target=worker, args=(f"conc-race:{i}",)) for i in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+
+    assert sorted(results) == ["insufficient", "ok"]
+    assert wallet_services.balance_for(a) == 0
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 1

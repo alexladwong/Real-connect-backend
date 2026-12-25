@@ -277,3 +277,103 @@ async def test_websocket_rejects_non_member():
     )
     connected, code = await communicator.connect()
     assert not connected
+
+
+async def _ws_connect(user, conv_id):
+    """Open an authenticated conversation socket for ``user``."""
+    from asgiref.sync import sync_to_async
+    from config.asgi import application
+    from django.test import Client
+
+    @sync_to_async
+    def _session():
+        client = Client()
+        client.force_login(user)
+        session = client.session
+        session.save()
+        return session.session_key
+
+    session_key = await _session()
+    communicator = WebsocketCommunicator(
+        application, f"/ws/conversations/{conv_id}/",
+        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost")],
+    )
+    connected, _ = await communicator.connect()
+    assert connected
+    return communicator
+
+
+@override_settings(CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}})
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_websocket_typing_broadcasts_to_peer_without_persistence():
+    from asgiref.sync import sync_to_async
+    from apps.wallet.models import WalletTransaction
+
+    a, b = await sync_to_async(matched_pair)()
+
+    @sync_to_async
+    def _setup():
+        conv = Conversation.objects.create(type="direct")
+        ConversationMember.objects.create(conversation=conv, user=a)
+        ConversationMember.objects.create(conversation=conv, user=b)
+        return conv.id, WalletTransaction.objects.count()
+
+    conv_id, txn_count = await _setup()
+
+    ca = await _ws_connect(a, conv_id)
+    cb = await _ws_connect(b, conv_id)
+
+    await ca.send_json_to({"type": "chat.typing", "is_typing": True})
+    event = await cb.receive_json_from(timeout=10)
+    assert event["type"] == "chat.typing"
+    assert event["user_id"] == str(a.id)
+    assert event["is_typing"] is True
+
+    await ca.send_json_to({"type": "chat.typing", "is_typing": False})
+    event = await cb.receive_json_from(timeout=10)
+    assert event["type"] == "chat.typing"
+    assert event["is_typing"] is False
+
+    @sync_to_async
+    def _counts():
+        return Message.objects.filter(conversation_id=conv_id).count(), WalletTransaction.objects.count()
+
+    msg_count, after_txns = await _counts()
+    assert msg_count == 0
+    assert after_txns == txn_count  # typing never creates ledger entries
+
+    await ca.disconnect()
+    await cb.disconnect()
+
+
+@override_settings(CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}})
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_websocket_typing_disconnect_sends_stop():
+    from asgiref.sync import sync_to_async
+
+    a, b = await sync_to_async(matched_pair)()
+
+    @sync_to_async
+    def _setup():
+        conv = Conversation.objects.create(type="direct")
+        ConversationMember.objects.create(conversation=conv, user=a)
+        ConversationMember.objects.create(conversation=conv, user=b)
+        return conv.id
+
+    conv_id = await _setup()
+
+    ca = await _ws_connect(a, conv_id)
+    cb = await _ws_connect(b, conv_id)
+
+    await ca.send_json_to({"type": "chat.typing", "is_typing": True})
+    await cb.receive_json_from(timeout=10)  # typing start
+
+    await ca.disconnect()
+    event = await cb.receive_json_from(timeout=10)
+    assert event["type"] == "chat.typing"
+    assert event["user_id"] == str(a.id)
+    assert event["is_typing"] is False
+
+    await cb.disconnect()
