@@ -33,6 +33,12 @@ def matched_pair():
     a = make_user("ma@example.com")
     b = make_user("mb@example.com")
     _create_match(a, b)
+    from apps.wallet import services as wallet_services
+    for user in (a, b):
+        wallet_services.credit(
+            user=user, amount=500, tx_type="promotional",
+            idempotency_key=f"test-welcome:{user.pk}", description="test wallet balance",
+        )
     return a, b
 
 
@@ -89,11 +95,24 @@ def test_conversation_create_and_message():
     resp2 = client_b.post("/api/v1/conversations/create/", {"user_id": str(a.id)}, format="json")
     assert resp2.json()["data"]["conversation"]["id"] == conv_id
 
+    headers = {"HTTP_IDEMPOTENCY_KEY": "message-test-hello-001"}
     resp = client_a.post(f"/api/v1/conversations/{conv_id}/messages/send/", {
         "body": "Hello!",
-    }, format="json")
+    }, format="json", **headers)
     assert resp.status_code == 201, resp.content
-    assert Message.objects.filter(body="Hello!").exists()
+    message_id = resp.json()["data"]["message"]["id"]
+    assert Message.objects.filter(body="Hello!").count() == 1
+
+    # A network retry with the same idempotency key returns the original message
+    # and does not charge a second point.
+    balance_after_first_send = __import__("apps.wallet.services", fromlist=["balance_for"]).balance_for(a)
+    retry = client_a.post(f"/api/v1/conversations/{conv_id}/messages/send/", {
+        "body": "Hello!",
+    }, format="json", **headers)
+    assert retry.status_code == 201, retry.content
+    assert retry.json()["data"]["message"]["id"] == message_id
+    assert Message.objects.filter(body="Hello!").count() == 1
+    assert __import__("apps.wallet.services", fromlist=["balance_for"]).balance_for(a) == balance_after_first_send
     assert MessageReceipt.objects.filter(user=b).exists()
 
     # list messages as b
