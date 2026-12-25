@@ -81,11 +81,22 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
         if isinstance(message, dict) and "error" in message:
             await self.send_json({"type": "error", "code": message.get("code", "message_blocked"), "message": message["error"]})
             return
-        await self.channel_layer.group_send(
-            self.room_group,
-            {"type": "chat.message", "message": message},
-        )
-        await self._notify_others(message)
+        try:
+            await self.channel_layer.group_send(
+                self.room_group,
+                {"type": "chat.message", "message": message},
+            )
+        except Exception:
+            logger.exception("Message %s persisted but WebSocket broadcast failed", message.get("id"))
+            await self.send_json({
+                "type": "chat.sent",
+                "message": message,
+                "idempotency_key": content.get("idempotency_key"),
+            })
+        try:
+            await self._notify_others(message)
+        except Exception:
+            logger.exception("Message %s persisted but notification enqueue failed", message.get("id"))
 
     @database_sync_to_async
     def _persist_message(self, body: str, idempotency_key: str | None = None):

@@ -122,6 +122,26 @@ def test_conversation_create_and_message():
     assert msgs[0]["body"] == "Hello!"
 
 
+
+def test_broadcast_failure_does_not_turn_saved_message_into_send_failure():
+    from unittest.mock import patch
+
+    from apps.messaging.services import broadcast_message
+
+    a, b = matched_pair()
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+    message = Message.objects.create(conversation=conv, sender=a, body="Persisted first")
+
+    with patch("apps.messaging.services.get_channel_layer", side_effect=RuntimeError("Redis unavailable")):
+        # The message is already persisted; a transient channel-layer failure
+        # must be logged rather than propagated as a failed send.
+        broadcast_message(message)
+
+    assert Message.objects.filter(pk=message.pk, body="Persisted first").exists()
+
+
 def test_non_member_cannot_read_messages():
     a, b = matched_pair()
     make_user("mc@example.com")
