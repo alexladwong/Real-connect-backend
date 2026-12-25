@@ -33,35 +33,21 @@ def authed(email):
 
 # --- welcome points ---
 
-def test_profile_completion_grants_50_coins_once():
+def test_registration_reward_is_500_and_profile_saves_do_not_grant():
     from apps.profiles.models import Profile
 
     user = make_user("w1@example.com")
     assert wallet_services.balance_for(user) == 0
 
-    profile = Profile.objects.create(user=user)
-    # Below threshold → no reward.
-    profile.completion_percent = 50
+    profile = Profile.objects.create(user=user, completion_percent=100)
     profile.save()
     assert wallet_services.balance_for(user) == 0
 
-    # At/above threshold → 50 coins, once.
-    profile.completion_percent = 90
-    profile.save()
-    assert wallet_services.balance_for(user) == 50
-    txs = WalletTransaction.objects.filter(user=user, tx_type="welcome_grant")
-    assert txs.count() == 1
-    assert txs.first().amount == 50
-
-    # Idempotent: further saves don't double-credit.
-    profile.headline = "Coffee lover"
-    profile.save()
-    assert WalletTransaction.objects.filter(user=user).count() == 1
-
-    # Direct service call is also idempotent.
-    assert wallet_services.award_profile_reward(user) is None
-    assert WalletTransaction.objects.filter(user=user).count() == 1
-
+    tx = wallet_services.award_registration_reward(user)
+    assert tx.amount == 500
+    assert wallet_services.balance_for(user) == 500
+    assert wallet_services.award_registration_reward(user) is None
+    assert WalletTransaction.objects.filter(user=user, tx_type="welcome_grant").count() == 1
 
 def test_wallet_balance_endpoint():
     make_user("w2@example.com")
@@ -175,7 +161,11 @@ def test_send_message_blocks_contact_info():
     assert ContactShareAttempt.objects.filter(user=a).exists()
     assert not conv.messages.filter(body__contains="0772").exists()
 
-    # Clean messages still send fine.
+    # Clean messages are chargeable for free members.
+    wallet_services.credit(
+        user=a, amount=1, tx_type="promotional",
+        idempotency_key="promo:contact-filter-message", description="test",
+    )
     msg = messaging_services.send_message(conversation=conv, sender=a, body="hello there")
     assert msg.pk is not None
 
@@ -215,11 +205,11 @@ def test_call_allowed_for_paid_member():
     assert ent.json()["data"]["ice_servers"]
 
 
-def test_call_allowed_with_50_coins_no_membership():
+def test_call_allowed_with_10_coins_no_membership():
     a, b = _matched()
     # Free member, no subscription — but enough coins.
     wallet_services.credit(
-        user=a, amount=50, tx_type="promotional",
+        user=a, amount=10, tx_type="promotional",
         idempotency_key="promo:call_a", description="test",
     )
     client = authed("call_a@example.com")
@@ -229,15 +219,15 @@ def test_call_allowed_with_50_coins_no_membership():
     ent = client.get("/api/v1/calls/entitlement/")
     data = ent.json()["data"]
     assert data["can_call"] is True
-    assert data["call_min_coins"] == 50
-    assert data["wallet_balance"] == 50
+    assert data["call_min_coins"] == 10
+    assert data["wallet_balance"] == 10
 
 
 def test_call_blocked_below_coin_threshold():
     a, b = _matched()
     wallet_services.credit(
-        user=a, amount=49, tx_type="promotional",
-        idempotency_key="promo:call_a49", description="test",
+        user=a, amount=9, tx_type="promotional",
+        idempotency_key="promo:call_a9", description="test",
     )
     client = authed("call_a@example.com")
     resp = client.post("/api/v1/calls/start/", {"callee_id": str(b.id)}, format="json")
