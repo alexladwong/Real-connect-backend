@@ -89,7 +89,7 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
 
     now = timezone.now()
     ringing_cutoff = now - timedelta(seconds=60)
-    active_cutoff = now - timedelta(seconds=90)
+    active_cutoff = now - timedelta(seconds=180)
     pair_calls = CallSession.objects.select_for_update().filter(
         Q(caller=user, callee=callee) | Q(caller=callee, callee=user)
     )
