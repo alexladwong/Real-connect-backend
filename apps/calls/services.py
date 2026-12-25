@@ -6,7 +6,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from apps.calls.models import CallSession, CallStatus
+from apps.calls.models import CallSession, CallStatus, CallType
 from apps.matchmaking.models import Match, MatchStatus
 from apps.messaging.models import Conversation
 
@@ -65,12 +65,14 @@ def ice_servers() -> list[dict]:
 
 
 @transaction.atomic
-def start_call(user, callee_id: str) -> CallSession:
+def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSession:
     from apps.accounts.models import User
 
+    if call_type not in CallType.values:
+        raise ValidationError({"call_type": "Choose audio or video."})
     if not has_call_entitlement(user):
         raise PermissionDenied({
-            "detail": f"Audio calling requires a paid membership or at least {call_min_coins()} coins."
+            "detail": f"Audio and video calling require a paid membership or at least {call_min_coins()} coins."
         })
     callee = User.objects.filter(pk=callee_id, deleted_at__isnull=True).first()
     if callee is None or callee.pk == user.pk:
@@ -88,7 +90,8 @@ def start_call(user, callee_id: str) -> CallSession:
         raise ValidationError({"detail": "A call with this member is already in progress."})
 
     call = CallSession.objects.create(
-        caller=user, callee=callee, status=CallStatus.RINGING, started_at=timezone.now(),
+        caller=user, callee=callee, call_type=call_type,
+        status=CallStatus.RINGING, started_at=timezone.now(),
     )
     _notify_user(callee, {"type": "call.invite", "call": _serialize(call)})
     return call
@@ -102,6 +105,7 @@ def _display_name(user) -> str:
 def _serialize(call: CallSession) -> dict:
     return {
         "id": str(call.pk),
+        "call_type": call.call_type,
         "caller_id": str(call.caller_id),
         "caller_name": _display_name(call.caller),
         "callee_id": str(call.callee_id),
