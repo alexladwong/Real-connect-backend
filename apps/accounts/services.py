@@ -85,6 +85,9 @@ def register_user(*, email: str, password: str, display_name: str = "",
             is_adult_confirmed=bool(date_of_birth and _is_adult(date_of_birth)),
         )
 
+        from apps.wallet.services import award_registration_reward
+        award_registration_reward(user)
+
         for consent in consents or []:
             ConsentRecord.objects.create(
                 user=user,
@@ -313,6 +316,8 @@ def login_or_register_google(*, credential: str, request) -> User:
             password=None,
             display_name=claims.get("name", "")[:80],
         )
+        from apps.wallet.services import award_registration_reward
+        award_registration_reward(user)
     if not user.email_verified_at:
         user.email_verified_at = timezone.now()
     if (
