@@ -128,6 +128,8 @@ class ProfileLanguage(TimeStampedModel):
 class ProfilePhoto(TimeStampedModel):
     profile = models.ForeignKey(Profile, on_delete=models.CASCADE, related_name="photos")
     image = models.ImageField(upload_to=profile_photo_upload_path)
+    card_image = models.ImageField(upload_to=profile_photo_upload_path, blank=True)
+    profile_image = models.ImageField(upload_to=profile_photo_upload_path, blank=True)
     is_primary = models.BooleanField(default=False)
     order = models.PositiveSmallIntegerField(default=0)
     moderation_status = models.CharField(

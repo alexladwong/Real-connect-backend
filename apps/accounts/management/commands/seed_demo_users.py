@@ -1,10 +1,12 @@
 """Seed five demo members with complete, verified profiles for development."""
 import io
+import os
 from datetime import date
 
 from django.contrib.gis.geos import Point
+from django.conf import settings
 from django.core.files.base import ContentFile
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from PIL import Image, ImageDraw
 
@@ -17,8 +19,6 @@ from apps.profiles.models import (
     Profile,
     ProfileLanguage,
 )
-
-DEMO_PASSWORD = "DemoPass123!"
 
 PEOPLE = [
     {
@@ -137,7 +137,29 @@ def avatar_png(name: str, color: tuple[int, int, int]) -> bytes:
 class Command(BaseCommand):
     help = "Create five demo users with verified profiles, photos and locations."
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--refresh-photos",
+            action="store_true",
+            help="Replace existing demo photos with the configured portraits.",
+        )
+
     def handle(self, *args, **options):
+        if not settings.DEBUG:
+            raise CommandError("seed_demo_users is disabled when DEBUG=False.")
+
+        demo_password = os.environ.get("DEMO_USER_PASSWORD", "")
+        existing_emails = set(
+            User.objects.filter(email__in=[person["email"] for person in PEOPLE])
+            .values_list("email", flat=True)
+        )
+        if len(existing_emails) < len(PEOPLE) and not demo_password:
+            raise CommandError(
+                "Set DEMO_USER_PASSWORD locally before creating demo accounts."
+            )
+        if demo_password and len(demo_password) < 12:
+            raise CommandError("DEMO_USER_PASSWORD must be at least 12 characters.")
+
         for person in PEOPLE:
             user, created = User.objects.get_or_create(
                 email=person["email"],
@@ -153,8 +175,9 @@ class Command(BaseCommand):
                 user.status = AccountStatus.ACTIVE
                 user.email_verified_at = user.email_verified_at or timezone.now()
                 user.save(update_fields=["status", "email_verified_at", "updated_at"])
-            user.set_password(DEMO_PASSWORD)
-            user.save(update_fields=["password", "updated_at"])
+            if created:
+                user.set_password(demo_password)
+                user.save(update_fields=["password", "updated_at"])
 
             profile, _ = Profile.objects.get_or_create(user=user)
             profile.headline = person["headline"]
@@ -186,17 +209,35 @@ class Command(BaseCommand):
                 )
             profile.languages.set(languages)
 
+            if options["refresh_photos"]:
+                for old_photo in profile.photos.all():
+                    old_photo.image.delete(save=False)
+                    old_photo.card_image.delete(save=False)
+                    old_photo.profile_image.delete(save=False)
+                    old_photo.delete()
+
             if not profile.photos.exists():
+                from django.core.files.uploadedfile import SimpleUploadedFile
+                from apps.profiles.services import create_photo_renditions, validate_and_clean_photo
+
                 photo_bytes, filename = fetch_portrait(person.get("portrait")), "avatar.png"
                 if photo_bytes is None:
                     photo_bytes = avatar_png(person["display_name"], person["color"])
                 else:
                     filename = "avatar.jpg"
-                profile.photos.create(
-                    image=ContentFile(photo_bytes, name=filename),
+                upload_type = "image/jpeg" if filename.endswith(".jpg") else "image/png"
+                clean_bytes, ext = validate_and_clean_photo(
+                    SimpleUploadedFile(filename, photo_bytes, content_type=upload_type)
+                )
+                card_bytes, profile_bytes = create_photo_renditions(clean_bytes)
+                photo = profile.photos.create(
+                    image=ContentFile(clean_bytes, name=f"avatar.{ext}"),
                     is_primary=True,
                     moderation_status=PhotoModerationStatus.APPROVED,
                 )
+                photo.card_image.save("card.webp", ContentFile(card_bytes), save=False)
+                photo.profile_image.save("profile.webp", ContentFile(profile_bytes), save=False)
+                photo.save(update_fields=["card_image", "profile_image"])
 
             lon, lat = person["point"]
             UserLocation.objects.update_or_create(
@@ -215,4 +256,3 @@ class Command(BaseCommand):
             profile.refresh_completion()
             self.stdout.write(self.style.SUCCESS(f"Seeded {person['display_name']} <{person['email']}>"))
 
-        self.stdout.write(self.style.WARNING(f"Demo password for all seeded users: {DEMO_PASSWORD}"))

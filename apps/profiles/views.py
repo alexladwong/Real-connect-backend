@@ -127,6 +127,11 @@ class PhotoListView(ApiView):
                 else PhotoModerationStatus.PENDING
             ),
         )
+        card_bytes, profile_bytes = services.create_photo_renditions(clean_bytes)
+        photo.card_image.save("card.webp", ContentFile(card_bytes), save=False)
+        photo.profile_image.save("profile.webp", ContentFile(profile_bytes), save=False)
+        photo.save(update_fields=["card_image", "profile_image"])
+
         if not profile.photos.exclude(id=photo.id).exists():
             photo.is_primary = True
             photo.save(update_fields=["is_primary"])
