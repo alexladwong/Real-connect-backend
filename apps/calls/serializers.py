@@ -13,7 +13,7 @@ class CallSessionSerializer(serializers.ModelSerializer):
         model = CallSession
         fields = (
             "id", "caller_id", "callee_id", "peer_id", "peer_name", "direction",
-            "status", "started_at", "answered_at", "ended_at",
+            "call_type", "status", "started_at", "answered_at", "ended_at",
             "duration_seconds", "end_reason", "created_at",
         )
         read_only_fields = fields
