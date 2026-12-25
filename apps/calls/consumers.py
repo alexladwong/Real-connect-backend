@@ -135,12 +135,14 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
 
     @database_sync_to_async
     def _touch_call(self):
-        from django.utils import timezone
+        from apps.calls.services import bill_call_usage
 
-        CallSession.objects.filter(
+        call = CallSession.objects.filter(
             Q(pk=self.call_id) & (Q(caller=self.user) | Q(callee=self.user)),
             status__in=["initiated", "ringing", "active"],
-        ).update(updated_at=timezone.now())
+        ).first()
+        if call:
+            bill_call_usage(call)
 
     @database_sync_to_async
     def _end_on_disconnect(self):
