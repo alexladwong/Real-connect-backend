@@ -35,7 +35,9 @@ class EntitlementView(ApiView):
 
         audio_cost = ActionCost.objects.filter(key="audio_call_minute", is_active=True).values_list(
             "cost_points", flat=True
-        ).first() or 10
+        ).first()
+        if audio_cost is None:
+            audio_cost = 10
         return api_response({
             "can_call": services.has_call_entitlement(request.user, "audio"),
             "can_video": services.has_call_entitlement(request.user, "video"),
