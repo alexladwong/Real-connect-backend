@@ -1,5 +1,6 @@
 """Conversation API views."""
 import logging
+import uuid
 
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -150,6 +151,7 @@ class MessageCreateView(ApiView):
         message = services.send_message(
             conversation=conv, sender=request.user,
             body=data.get("body", ""), attachment=attachment_kwargs,
+            idempotency_key=request.headers.get("Idempotency-Key") or uuid.uuid4().hex,
         )
         services.broadcast_message(message)
 

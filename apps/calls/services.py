@@ -1,5 +1,6 @@
 """Call lifecycle services."""
 import logging
+from math import ceil
 
 from django.db import transaction
 from django.db.models import Q
@@ -30,20 +31,29 @@ def _can_call(user, other) -> bool:
 
 
 def call_min_coins() -> int:
-    from apps.wallet.models import WalletConfig
+    from apps.wallet.models import ActionCost, WalletConfig
 
-    return WalletConfig.get().call_min_coins
+    # Keep the start threshold aligned with the actual first-minute charge.
+    configured_rate = ActionCost.objects.filter(
+        key="audio_call_minute", is_active=True
+    ).values_list("cost_points", flat=True).first()
+    return configured_rate if configured_rate is not None else WalletConfig.get().call_min_coins
 
 
-def has_call_entitlement(user) -> bool:
-    """Paid members get calls via the audio_calls entitlement; everyone else
-    needs at least ``WalletConfig.call_min_coins`` coins in their wallet."""
-    from apps.subscriptions.services import user_has_entitlement
+def has_call_entitlement(user, call_type: str = CallType.AUDIO) -> bool:
+    """Premium/Elite members can call; free members can make audio calls
+    when they can cover the first started minute. Video is subscription-only."""
+    from apps.subscriptions.services import user_has_entitlement, user_tier
+    from apps.wallet.models import ActionCost
     from apps.wallet.services import balance_for
 
+    if call_type == CallType.VIDEO:
+        return user_tier(user) in {"premium", "elite"}
     has, _value = user_has_entitlement(user, "audio_calls")
     if has:
         return True
+    if not ActionCost.objects.filter(key="audio_call_minute", is_active=True).exists():
+        return False
     return balance_for(user) >= call_min_coins()
 
 
@@ -70,10 +80,13 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
 
     if call_type not in CallType.values:
         raise ValidationError({"call_type": "Choose audio or video."})
-    if not has_call_entitlement(user):
-        raise PermissionDenied({
-            "detail": f"Audio and video calling require a paid membership or at least {call_min_coins()} coins."
-        })
+    if not has_call_entitlement(user, call_type):
+        detail = (
+            "Video calls require an active Premium or Elite membership."
+            if call_type == CallType.VIDEO
+            else f"Audio calls require an active paid entitlement or at least {call_min_coins()} points."
+        )
+        raise PermissionDenied({"detail": detail})
     callee = User.objects.filter(pk=callee_id, deleted_at__isnull=True).first()
     if callee is None or callee.pk == user.pk:
         raise ValidationError({"callee": "User not found."})
@@ -99,6 +112,11 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
     ))
     for stale_call in stale_calls:
         was_active = stale_call.status == CallStatus.ACTIVE
+        if was_active:
+            bill_call_usage(stale_call, now=now)
+            stale_call.refresh_from_db()
+            if stale_call.status in TERMINAL_STATUSES:
+                continue
         stale_call.status = CallStatus.ENDED if was_active else CallStatus.MISSED
         stale_call.ended_at = now
         stale_call.end_reason = "signaling_timeout" if was_active else "no_answer"
@@ -175,7 +193,10 @@ def answer_call(user, call: CallSession) -> CallSession:
     call.status = CallStatus.ACTIVE
     call.answered_at = timezone.now()
     call.save(update_fields=["status", "answered_at", "updated_at"])
-    notify_call(call, "accepted", actor=user)
+    bill_call_usage(call)
+    call.refresh_from_db()
+    if call.status == CallStatus.ACTIVE:
+        notify_call(call, "accepted", actor=user)
     return call
 
 
@@ -186,6 +207,11 @@ def reject_call(user, call: CallSession) -> CallSession:
         raise PermissionDenied("Not a participant.")
     if call.status in TERMINAL_STATUSES:
         return call
+    if call.status == CallStatus.ACTIVE:
+        bill_call_usage(call)
+        call.refresh_from_db()
+        if call.status in TERMINAL_STATUSES:
+            return call
     call.status = CallStatus.REJECTED if user.pk == call.callee_id else CallStatus.ENDED
     call.ended_at = timezone.now()
     call.end_reason = "rejected" if user.pk == call.callee_id else "caller_cancelled"
@@ -202,6 +228,11 @@ def end_call(user, call: CallSession, reason: str = "hangup") -> CallSession:
     if call.status in TERMINAL_STATUSES:
         return call
     now = timezone.now()
+    if call.status == CallStatus.ACTIVE:
+        bill_call_usage(call, now=now)
+        call.refresh_from_db()
+        if call.status in TERMINAL_STATUSES:
+            return call
     call.status = CallStatus.ENDED
     call.ended_at = now
     call.end_reason = reason[:40]
@@ -210,6 +241,59 @@ def end_call(user, call: CallSession, reason: str = "hangup") -> CallSession:
     call.save(update_fields=["status", "ended_at", "end_reason", "duration_seconds", "updated_at"])
     notify_call(call, "ended", actor=user)
     return call
+
+
+
+@transaction.atomic
+def bill_call_usage(call: CallSession, *, now=None) -> bool:
+    """Bill free audio calls by started minute. Locking the call row and a
+    unique ledger key make simultaneous participant heartbeats safe."""
+    call = CallSession.objects.select_for_update().select_related("caller").get(pk=call.pk)
+    if call.status != CallStatus.ACTIVE:
+        return True
+
+    now = now or timezone.now()
+    if not call.answered_at or call.call_type != CallType.AUDIO:
+        call.updated_at = now
+        call.save(update_fields=["updated_at"])
+        return True
+
+    from apps.subscriptions.services import user_has_entitlement
+    from apps.wallet import services as wallet_services
+
+    paid_audio, _value = user_has_entitlement(call.caller, "audio_calls")
+    if paid_audio:
+        call.updated_at = now
+        call.save(update_fields=["updated_at"])
+        return True
+    elapsed = max(0, (now - call.answered_at).total_seconds())
+    required_minutes = max(1, ceil(elapsed / 60))
+    while call.billed_minutes < required_minutes:
+        minute_number = call.billed_minutes + 1
+        try:
+            wallet_services.spend(
+                user=call.caller,
+                action_key="audio_call_minute",
+                reference=str(call.pk),
+                idempotency_key=f"call:{call.pk}:minute:{minute_number}",
+                description=f"Audio call minute {minute_number}",
+            )
+        except (wallet_services.InsufficientBalance, ValueError) as exc:
+            call.status = CallStatus.ENDED
+            call.ended_at = now
+            call.duration_seconds = max(0, int(elapsed))
+            call.end_reason = "insufficient_points" if isinstance(exc, wallet_services.InsufficientBalance) else "billing_unavailable"
+            call.save(update_fields=[
+                "status", "ended_at", "duration_seconds", "end_reason", "updated_at",
+            ])
+            _notify_user(call.caller, {"type": "call.ended", "call": _serialize(call)})
+            _notify_user(call.callee, {"type": "call.ended", "call": _serialize(call)})
+            return False
+        call.billed_minutes = minute_number
+
+    call.updated_at = now
+    call.save(update_fields=["billed_minutes", "updated_at"])
+    return True
 
 
 def expire_stale_calls() -> int:

@@ -74,12 +74,12 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
             await self.send_json({"type": "error", "code": "empty_message"})
             return
 
-        message = await self._persist_message(body)
+        message = await self._persist_message(body, content.get("idempotency_key"))
         if message is None:
             await self.send_json({"type": "error", "code": "send_failed"})
             return
         if isinstance(message, dict) and "error" in message:
-            await self.send_json({"type": "error", "code": "message_blocked", "message": message["error"]})
+            await self.send_json({"type": "error", "code": message.get("code", "message_blocked"), "message": message["error"]})
             return
         await self.channel_layer.group_send(
             self.room_group,
@@ -88,7 +88,7 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
         await self._notify_others(message)
 
     @database_sync_to_async
-    def _persist_message(self, body: str):
+    def _persist_message(self, body: str, idempotency_key: str | None = None):
         import json
 
         from rest_framework.utils.encoders import JSONEncoder
@@ -97,12 +97,17 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
         from apps.messaging.serializers import MessageSerializer
         try:
             conv = Conversation.objects.get(id=self.conversation_id)
-            message = services.send_message(conversation=conv, sender=self.user, body=body)
+            message = services.send_message(
+                conversation=conv, sender=self.user, body=body,
+                idempotency_key=idempotency_key,
+            )
             return json.loads(json.dumps(MessageSerializer(message).data, cls=JSONEncoder))
         except Exception as exc:
             logger.warning("WS message persist failed", exc_info=True)
             detail = getattr(exc, "detail", None)
-            return {"error": str(detail) if detail else "send_failed"}
+            message = str(detail) if detail else "send_failed"
+            code = "insufficient_points" if "run out of points" in message.lower() else "message_blocked"
+            return {"error": message, "code": code}
 
     async def _notify_others(self, message_data):
         message_id = message_data.get("id")

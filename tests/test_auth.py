@@ -47,6 +47,8 @@ def test_register_creates_pending_user_and_sends_email():
     assert user.status == AccountStatus.PENDING_VERIFICATION
     assert user.email_verified_at is None
     assert user.is_adult_confirmed is True
+    from apps.wallet.services import balance_for
+    assert balance_for(user) == 500
     assert ConsentRecord.objects.filter(user=user, purpose="terms", granted=True).exists()
     # verification email queued (console backend stores in django.core.mail.outbox? no — celery eager off)
     from apps.accounts.models import EmailVerification

@@ -93,11 +93,11 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
             await self._end_on_disconnect()
 
     async def receive_json(self, content, **kwargs):
-        if content.get("type") == "call.heartbeat":
-            await self._touch_call()
-            return
         if _rate_limited(f"call:{self.user.pk}"):
             await self.send_json({"type": "error", "code": "rate_limited"})
+            return
+        if content.get("type") == "call.heartbeat":
+            await self._touch_call()
             return
         action = content.get("type")
         allowed = {"call.offer", "call.answer", "call.ice", "call.hangup", "call.reject"}
@@ -135,12 +135,14 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
 
     @database_sync_to_async
     def _touch_call(self):
-        from django.utils import timezone
+        from apps.calls.services import bill_call_usage
 
-        CallSession.objects.filter(
+        call = CallSession.objects.filter(
             Q(pk=self.call_id) & (Q(caller=self.user) | Q(callee=self.user)),
             status__in=["initiated", "ringing", "active"],
-        ).update(updated_at=timezone.now())
+        ).first()
+        if call:
+            bill_call_usage(call)
 
     @database_sync_to_async
     def _end_on_disconnect(self):

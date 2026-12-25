@@ -37,6 +37,7 @@ class CallSession(TimeStampedModel):
     answered_at = models.DateTimeField(null=True, blank=True)
     ended_at = models.DateTimeField(null=True, blank=True)
     duration_seconds = models.PositiveIntegerField(default=0)
+    billed_minutes = models.PositiveIntegerField(default=0, help_text="Free-member audio minutes already charged.")
     end_reason = models.CharField(max_length=40, blank=True)
 
     class Meta:

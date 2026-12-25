@@ -42,6 +42,10 @@ def _apply(wallet: Wallet, *, amount: int, tx_type: str, idempotency_key: str,
     if WalletTransaction.objects.filter(idempotency_key=idempotency_key).exists():
         return None
     wallet = Wallet.objects.select_for_update().get(pk=wallet.pk)
+    # Recheck after acquiring the wallet lock: concurrent retries may have
+    # passed the first existence check before the other transaction committed.
+    if WalletTransaction.objects.filter(idempotency_key=idempotency_key).exists():
+        return None
     new_balance = wallet.balance + amount
     if new_balance < 0:
         raise InsufficientBalance(wallet.balance, -amount)
@@ -75,9 +79,8 @@ def credit(*, user, amount: int, tx_type: str, idempotency_key: str,
     )
 
 
-def award_profile_reward(user, *, amount: int | None = None) -> WalletTransaction | None:
-    """One-time coin grant for completing a profile. Idempotent via
-    ``profile_reward:{user_id}``."""
+def award_registration_reward(user, *, amount: int | None = None) -> WalletTransaction | None:
+    """Grant welcome points once when an account is registered."""
     cfg = WalletConfig.get()
     reward = cfg.welcome_points if amount is None else amount
     if reward <= 0:
@@ -86,15 +89,15 @@ def award_profile_reward(user, *, amount: int | None = None) -> WalletTransactio
         user=user,
         amount=reward,
         tx_type=TransactionType.WELCOME_GRANT,
-        idempotency_key=f"profile_reward:{user.pk}",
-        description="Coins for completing your profile",
+        idempotency_key=f"registration_reward:{user.pk}",
+        description="Welcome points for registering on Real-Connect",
         metadata_safe={"reward_coins": reward},
     )
 
 
 def spend(*, user, action_key: str, reference: str = "",
           idempotency_key: str | None = None, description: str = "",
-          actor=None) -> tuple[WalletTransaction | None, int]:
+          actor=None, metadata_safe: dict | None = None) -> tuple[WalletTransaction | None, int]:
     """Debit points for a configured action. Returns (tx, cost)."""
     cost_obj = ActionCost.objects.filter(key=action_key, is_active=True).first()
     if not cost_obj:
@@ -105,7 +108,7 @@ def spend(*, user, action_key: str, reference: str = "",
         wallet, amount=-cost_obj.cost_points, tx_type=TransactionType.SPEND,
         idempotency_key=key, reference=reference,
         description=description or f"{cost_obj.label} ({cost_obj.cost_points} pts)",
-        actor=actor, metadata_safe={"action": action_key, "cost": cost_obj.cost_points},
+        actor=actor, metadata_safe={"action": action_key, "cost": cost_obj.cost_points, **(metadata_safe or {})},
     )
     return tx, cost_obj.cost_points
 
