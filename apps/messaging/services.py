@@ -147,6 +147,8 @@ def send_message(*, conversation, sender, body: str = "", attachment=None, idemp
                     "balance": exc.balance,
                     "required": exc.required,
                 }) from exc
+            except ValueError as exc:
+                raise ValidationError({"detail": "Messaging billing is temporarily unavailable. Please try again."}) from exc
             if charge:
                 charge.metadata_safe = {
                     **(charge.metadata_safe or {}),
