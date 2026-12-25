@@ -143,7 +143,7 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
         caller=user, callee=callee, call_type=call_type,
         status=CallStatus.RINGING, started_at=timezone.now(),
     )
-    _notify_user(callee, {"type": "call.invite", "call": _serialize(call)})
+    notify_call(call, "invite", actor=user)
     return call
 
 
@@ -177,10 +177,56 @@ def _notify_user(user, payload: dict):
         logger.warning("Call notify failed for user %s", user.pk, exc_info=True)
 
 
+def _persist_call_notification(user, call: CallSession, event: str) -> None:
+    """Create a durable in-app call alert without making call setup depend on notifications."""
+    from apps.notifications.services import create_notification
+
+    caller_name = _display_name(call.caller)
+    call_label = "video" if call.call_type == CallType.VIDEO else "audio"
+    if event == "invite":
+        title = f"Incoming {call_label} call"
+        body = f"{caller_name} is calling you."
+    elif event == "missed":
+        title = "Missed call"
+        body = f"You missed a {call_label} call from {caller_name}."
+    elif event == "accepted":
+        title = "Call answered"
+        body = f"{caller_name} answered your {call_label} call."
+    elif event == "rejected":
+        title = "Call declined"
+        body = f"{caller_name} declined your {call_label} call."
+    else:
+        title = "Call ended"
+        body = f"Your {call_label} call with {caller_name} has ended."
+
+    create_notification(
+        user=user,
+        type="system",
+        title=title,
+        body=body,
+        data={
+            "kind": "call",
+            "event": event,
+            "call_id": str(call.pk),
+            "call_type": call.call_type,
+            "peer_id": str(call.caller_id if user.pk == call.callee_id else call.callee_id),
+        },
+        actor=call.caller,
+    )
+
+
 def notify_call(call: CallSession, event: str, actor=None):
-    """Send a call event to the peer."""
+    """Send a realtime event and persist a durable in-app notification."""
     peer = call.callee if actor == call.caller else call.caller
-    _notify_user(peer, {"type": f"call.{event}", "call": _serialize(call)})
+
+    def deliver():
+        _notify_user(peer, {"type": f"call.{event}", "call": _serialize(call)})
+        try:
+            _persist_call_notification(peer, call, event)
+        except Exception:
+            logger.warning("Could not persist call notification for user %s", peer.pk, exc_info=True)
+
+    transaction.on_commit(deliver)
 
 
 @transaction.atomic
