@@ -114,8 +114,8 @@ class WalletConfig(TimeStampedModel):
         help_text="Profile completion percent required to earn the coin reward.",
     )
     call_min_coins = models.PositiveIntegerField(
-        default=50,
-        help_text="Minimum coin balance that unlocks audio calls without a paid membership.",
+        default=10,
+        help_text="Minimum wallet balance required to start a free audio call.",
     )
 
     class Meta:
