@@ -286,6 +286,31 @@ def test_video_call_allowed_for_paid_member_and_type_is_persisted():
     assert payload["status"] == "ringing"
 
 
+def test_new_call_expires_abandoned_ringing_call_for_same_pair():
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    first = call_services.start_call(a, str(b.id), call_type="video")
+    CallSession.objects.filter(pk=first.pk).update(
+        started_at=timezone.now() - timedelta(seconds=90)
+    )
+
+    second = call_services.start_call(a, str(b.id), call_type="audio")
+
+    first.refresh_from_db()
+    assert first.status == CallStatus.MISSED
+    assert first.end_reason == "no_answer"
+    assert second.status == CallStatus.RINGING
+    assert second.pk != first.pk
+
+
 def test_invalid_call_type_is_rejected():
     a, b = _matched()
     from apps.subscriptions.models import MembershipPlan
