@@ -110,7 +110,7 @@ def send_message(*, conversation, sender, body: str = "", attachment=None, idemp
         from apps.wallet import services as wallet_services
         from apps.wallet.models import WalletTransaction
 
-        client_key = (idempotency_key or uuid.uuid4().hex)[:100]
+        client_key = str(idempotency_key or uuid.uuid4().hex).strip()[:100] or uuid.uuid4().hex
         ledger_key = f"message:{sender.pk}:{conversation.pk}:{client_key}"[:160]
         is_free_member = user_tier(sender) == "free"
 
