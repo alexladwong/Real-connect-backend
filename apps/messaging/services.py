@@ -1,5 +1,6 @@
 """Messaging business logic."""
 import logging
+import uuid
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
@@ -80,7 +81,7 @@ def is_member(user, conversation) -> bool:
     return conversation.members.filter(user=user, is_active=True).exists()
 
 
-def send_message(*, conversation, sender, body: str = "", attachment=None) -> Message:
+def send_message(*, conversation, sender, body: str = "", attachment=None, idempotency_key: str | None = None) -> Message:
     if not body and not attachment:
         raise ValidationError({"detail": "Message body or attachment required."})
 
@@ -105,9 +106,49 @@ def send_message(*, conversation, sender, body: str = "", attachment=None) -> Me
         raise PermissionDenied("Messaging is unavailable.")
 
     with transaction.atomic():
+        from apps.subscriptions.services import user_tier
+        from apps.wallet import services as wallet_services
+        from apps.wallet.models import WalletTransaction
+
+        client_key = (idempotency_key or uuid.uuid4().hex)[:100]
+        ledger_key = f"message:{sender.pk}:{conversation.pk}:{client_key}"[:160]
+        is_free_member = user_tier(sender) == "free"
+
+        if is_free_member:
+            existing_charge = WalletTransaction.objects.filter(idempotency_key=ledger_key).first()
+            if existing_charge:
+                existing_message_id = (existing_charge.metadata_safe or {}).get("message_id")
+                existing_message = Message.objects.filter(pk=existing_message_id).first()
+                if existing_message:
+                    return existing_message
+
         message = Message.objects.create(
             conversation=conversation, sender=sender, body=body
         )
+        if is_free_member:
+            try:
+                charge, _cost = wallet_services.spend(
+                    user=sender,
+                    action_key="message_send",
+                    reference=str(message.pk),
+                    idempotency_key=ledger_key,
+                    description="Free member message",
+                    metadata_safe={"message_id": str(message.pk), "conversation_id": str(conversation.pk)},
+                )
+            except wallet_services.InsufficientBalance as exc:
+                raise ValidationError({
+                    "detail": "You have run out of points. Buy more points or upgrade your membership.",
+                    "balance": exc.balance,
+                    "required": exc.required,
+                }) from exc
+            if charge:
+                charge.metadata_safe = {
+                    **(charge.metadata_safe or {}),
+                    "message_id": str(message.pk),
+                    "conversation_id": str(conversation.pk),
+                }
+                charge.save(update_fields=["metadata_safe", "updated_at"])
+
         if attachment:
             message.attachments.create(**attachment)
         conversation.last_message_at = timezone.now()
