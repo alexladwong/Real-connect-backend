@@ -446,3 +446,234 @@ def test_incoming_call_creates_durable_in_app_notification(django_capture_on_com
     assert notification is not None
     assert notification.title == "Incoming video call"
     assert notification.data["kind"] == "call"
+
+
+# --- wallet balance edge cases ---
+
+def test_wallet_balance_without_existing_wallet():
+    from apps.wallet.models import Wallet
+
+    make_user("w8@example.com")
+    client = authed("w8@example.com")
+    resp = client.get("/api/v1/wallet/balance/")
+    assert resp.status_code == 200
+    assert resp.json()["data"]["balance"] == 0
+    # Read-only endpoint must not fabricate a wallet row.
+    assert not Wallet.objects.filter(user__email="w8@example.com").exists()
+
+
+def test_wallet_balance_survives_missing_config():
+    from apps.wallet.models import ActionCost, WalletConfig
+
+    ActionCost.objects.update(is_active=False)
+    WalletConfig.objects.all().delete()
+    make_user("w9@example.com")
+    client = authed("w9@example.com")
+    resp = client.get("/api/v1/wallet/balance/")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["balance"] == 0
+    assert data["welcome_points"] == 500  # recreated singleton defaults
+
+
+# --- entitlement edge cases ---
+
+def test_entitlement_free_user_ice_fallback_and_fields():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:ent-ice", description="test",
+    )
+    client = authed("call_a@example.com")
+    resp = client.get("/api/v1/calls/entitlement/")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["can_call"] is True
+    assert data["can_video"] is False
+    assert data["is_premium"] is False
+    assert data["call_min_coins"] == 10
+    assert data["audio_points_per_minute"] == 10
+    assert data["wallet_balance"] == 10
+    assert data["ice_servers"] == [
+        {"urls": "stun:stun.l.google.com:19302"},
+        {"urls": "stun:stun1.l.google.com:19302"},
+    ]
+
+
+def test_entitlement_invalid_ice_env_falls_back(settings):
+    settings.WEBRTC_ICE_SERVERS = "{not valid json"
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+    client = authed("call_a@example.com")
+    resp = client.get("/api/v1/calls/entitlement/")
+    assert resp.status_code == 200
+    assert resp.json()["data"]["ice_servers"][0]["urls"].startswith("stun:")
+
+
+def test_entitlement_missing_action_cost_fails_closed_for_free():
+    from apps.calls import services as call_services
+    from apps.wallet.models import ActionCost, WalletConfig
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=500, tx_type="promotional",
+        idempotency_key="promo:ent-no-cost", description="test",
+    )
+    ActionCost.objects.filter(key="audio_call_minute").update(is_active=False)
+
+    # Free member: no configured rate -> cannot call even with coins.
+    assert call_services.has_call_entitlement(a, "audio") is False
+    client = authed("call_a@example.com")
+    data = client.get("/api/v1/calls/entitlement/").json()["data"]
+    assert data["can_call"] is False
+    assert data["can_video"] is False
+    # call_min_coins falls back to WalletConfig.call_min_coins.
+    assert data["call_min_coins"] == WalletConfig.get().call_min_coins
+
+    # Premium member keeps the subscription entitlement regardless.
+    from apps.subscriptions.models import MembershipPlan
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+    assert call_services.has_call_entitlement(a, "audio") is True
+    assert call_services.has_call_entitlement(a, "video") is True
+
+
+# --- stale call sweeper ---
+
+def test_sweep_finalizes_stale_active_call_and_bills_once():
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallSession, CallStatus
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=30, tx_type="promotional",
+        idempotency_key="promo:sweep-audio", description="test",
+    )
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 20
+
+    # Simulate a dead signaling connection: heartbeat lease expired.
+    past = timezone.now() - timedelta(seconds=125)
+    CallSession.objects.filter(pk=call.pk).update(
+        answered_at=past, updated_at=timezone.now() - timedelta(seconds=200),
+    )
+
+    assert call_services.sweep_stale_calls() == 1
+    call.refresh_from_db()
+    assert call.status == CallStatus.ENDED
+    assert call.end_reason == "signaling_timeout"
+    assert call.billed_minutes == 3  # minutes 2 and 3 billed by the sweep
+    assert wallet_services.balance_for(a) == 0
+    assert WalletTransaction.objects.filter(
+        reference=str(call.pk), tx_type="spend",
+    ).count() == 3
+
+    # Second sweep is a no-op: billing is idempotent, call stays ended.
+    assert call_services.sweep_stale_calls() == 0
+    assert WalletTransaction.objects.filter(reference=str(call.pk)).count() == 3
+    call.refresh_from_db()
+    assert call.status == CallStatus.ENDED
+
+
+def test_sweep_marks_stale_ringing_missed_and_notifies_callee(django_capture_on_commit_callbacks):
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallSession, CallStatus
+    from apps.notifications.models import Notification
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    CallSession.objects.filter(pk=call.pk).update(
+        started_at=timezone.now() - timedelta(seconds=90),
+    )
+
+    with django_capture_on_commit_callbacks(execute=True):
+        assert call_services.sweep_stale_calls() == 1
+
+    call.refresh_from_db()
+    assert call.status == CallStatus.MISSED
+    assert call.end_reason == "no_answer"
+    assert Notification.objects.filter(
+        user=b, data__call_id=str(call.pk), data__event="missed",
+    ).exists()
+    # The caller must not receive a "you missed" notification.
+    assert not Notification.objects.filter(
+        user=a, data__call_id=str(call.pk), data__event="missed",
+    ).exists()
+
+
+# --- duplicate-call prevention ---
+
+def test_second_call_rejected_while_call_is_active():
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+    from apps.subscriptions.models import MembershipPlan
+    from rest_framework.exceptions import ValidationError
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    assert call.status == CallStatus.ACTIVE
+
+    with pytest.raises(ValidationError) as exc:
+        call_services.start_call(a, str(b.id), call_type="audio")
+    assert "already in progress" in str(exc.value)
+
+
+def test_reverse_direction_call_also_blocked():
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+    from apps.subscriptions.models import MembershipPlan
+    from rest_framework.exceptions import ValidationError
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+    sub_services.activate_subscription(user=b, plan=premium, provider="stripe")
+
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call_services.answer_call(b, call)
+    assert call.status == CallStatus.ACTIVE
+
+    with pytest.raises(ValidationError):
+        call_services.start_call(b, str(a.id), call_type="audio")
+
+
+# --- realtime failure resilience ---
+
+def test_call_creation_survives_channel_layer_failure(django_capture_on_commit_callbacks, monkeypatch):
+    from apps.calls import services as call_services
+    from apps.notifications.models import Notification
+    from apps.subscriptions.models import MembershipPlan
+
+    def _boom():
+        raise RuntimeError("channel layer unavailable")
+
+    monkeypatch.setattr("channels.layers.get_channel_layer", _boom)
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        call = call_services.start_call(a, str(b.id), call_type="video")
+
+    assert call.status == "ringing"
+    # Durable notification still persisted despite realtime failure.
+    assert Notification.objects.filter(
+        user=b, data__call_id=str(call.pk), data__event="invite",
+    ).exists()

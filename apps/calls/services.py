@@ -95,6 +95,12 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
     if not _can_call(user, callee):
         raise PermissionDenied({"detail": "You can only call matched members."})
 
+    # Serialize call creation per participant pair. When no call row exists
+    # yet there is nothing for the live-call check below to lock, so two
+    # concurrent requests could both insert. Locking both user rows makes the
+    # stale-check + create sequence atomic for the pair.
+    list(User.objects.select_for_update().filter(pk__in=[user.pk, callee.pk]).order_by("pk"))
+
     # Recover abandoned ringing calls and active calls whose signaling
     # connection stopped sending heartbeats. Live clients heartbeat every
     # 20 seconds; a 90-second lease tolerates short network interruptions.
@@ -121,7 +127,13 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
         stale_call.ended_at = now
         stale_call.end_reason = "signaling_timeout" if was_active else "no_answer"
         stale_call.save(update_fields=["status", "ended_at", "end_reason", "updated_at"])
-        notify_call(stale_call, "ended" if was_active else "missed")
+        if was_active:
+            notify_call(stale_call, "ended", actor=stale_call.caller)
+            notify_call(stale_call, "ended", actor=stale_call.callee)
+        else:
+            # actor=caller routes the event to the callee — they are the one
+            # who missed the incoming call.
+            notify_call(stale_call, "missed", actor=stale_call.caller)
 
     # One live call per pair at a time.
     live = CallSession.objects.select_for_update().filter(
@@ -168,10 +180,10 @@ def _notify_user(user, payload: dict):
     from asgiref.sync import async_to_sync
     from channels.layers import get_channel_layer
 
-    layer = get_channel_layer()
-    if layer is None:
-        return
     try:
+        layer = get_channel_layer()
+        if layer is None:
+            return
         async_to_sync(layer.group_send)(f"calls_user_{user.pk}", payload)
     except Exception:
         logger.warning("Call notify failed for user %s", user.pk, exc_info=True)
@@ -220,7 +232,10 @@ def notify_call(call: CallSession, event: str, actor=None):
     peer = call.callee if actor == call.caller else call.caller
 
     def deliver():
-        _notify_user(peer, {"type": f"call.{event}", "call": _serialize(call)})
+        try:
+            _notify_user(peer, {"type": f"call.{event}", "call": _serialize(call)})
+        except Exception:
+            logger.warning("Call realtime notify failed for user %s", peer.pk, exc_info=True)
         try:
             _persist_call_notification(peer, call, event)
         except Exception:
@@ -342,23 +357,54 @@ def bill_call_usage(call: CallSession, *, now=None) -> bool:
     return True
 
 
-def expire_stale_calls() -> int:
-    """Mark ringing calls older than the ring timeout as missed."""
+def sweep_stale_calls() -> int:
+    """Finalize abandoned calls. Ringing past the ring timeout becomes missed;
+    active calls whose signaling heartbeat lease expired are billed through
+    ``bill_call_usage`` (idempotent per minute) and then ended. Run periodically
+    via ``apps.calls.tasks.sweep_stale_calls``."""
     from datetime import timedelta
 
-    cutoff = timezone.now() - timedelta(seconds=60)
-    stale = CallSession.objects.filter(
-        status__in=[CallStatus.INITIATED, CallStatus.RINGING], started_at__lt=cutoff,
-    )
+    now = timezone.now()
+    ringing_cutoff = now - timedelta(seconds=60)
+    active_cutoff = now - timedelta(seconds=180)
     count = 0
-    for call in stale:
+
+    stale_ringing = CallSession.objects.filter(
+        status__in=[CallStatus.INITIATED, CallStatus.RINGING], started_at__lt=ringing_cutoff,
+    )
+    for call in stale_ringing:
         call.status = CallStatus.MISSED
-        call.ended_at = timezone.now()
+        call.ended_at = now
         call.end_reason = "no_answer"
         call.save(update_fields=["status", "ended_at", "end_reason", "updated_at"])
-        notify_call(call, "missed")
+        notify_call(call, "missed", actor=call.caller)
+        count += 1
+
+    stale_active = CallSession.objects.filter(
+        status=CallStatus.ACTIVE, updated_at__lt=active_cutoff,
+    )
+    for call in stale_active:
+        bill_call_usage(call, now=now)
+        call.refresh_from_db()
+        if call.status != CallStatus.ACTIVE:
+            count += 1
+            continue
+        call.status = CallStatus.ENDED
+        call.ended_at = now
+        call.end_reason = "signaling_timeout"
+        if call.answered_at:
+            call.duration_seconds = max(0, int((now - call.answered_at).total_seconds()))
+        call.save(update_fields=[
+            "status", "ended_at", "end_reason", "duration_seconds", "updated_at",
+        ])
+        notify_call(call, "ended", actor=call.caller)
+        notify_call(call, "ended", actor=call.callee)
         count += 1
     return count
+
+
+# Backwards-compatible alias for the previous name.
+expire_stale_calls = sweep_stale_calls
 
 
 def call_history(user, limit: int = 50):
