@@ -179,6 +179,7 @@ class PublicProfileSerializer(serializers.ModelSerializer):
     primary_photo = serializers.SerializerMethodField()
     age = serializers.IntegerField(read_only=True)
     user_id = serializers.UUIDField(read_only=True)
+    display_name = serializers.CharField(source="user.display_name", read_only=True)
     matched_with_viewer = serializers.SerializerMethodField()
     liked_by_viewer = serializers.SerializerMethodField()
     is_new_member = serializers.SerializerMethodField()
@@ -186,7 +187,7 @@ class PublicProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = Profile
         fields = (
-            "id", "user_id", "headline", "bio", "gender_identity", "relationship_intentions",
+            "id", "user_id", "display_name", "headline", "bio", "gender_identity", "relationship_intentions",
             "interests", "primary_photo", "city", "country", "age",
             "verification_level", "last_active_at", "completion_percent",
             "matched_with_viewer", "liked_by_viewer", "is_new_member",
