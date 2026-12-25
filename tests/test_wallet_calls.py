@@ -358,8 +358,8 @@ def test_new_call_expires_active_session_without_recent_heartbeat():
     active = call_services.start_call(a, str(b.id), call_type="audio")
     CallSession.objects.filter(pk=active.pk).update(
         status=CallStatus.ACTIVE,
-        answered_at=timezone.now() - timedelta(minutes=3),
-        updated_at=timezone.now() - timedelta(minutes=3),
+        answered_at=timezone.now() - timedelta(minutes=4),
+        updated_at=timezone.now() - timedelta(minutes=4),
     )
 
     next_call = call_services.start_call(a, str(b.id), call_type="video")
