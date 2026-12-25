@@ -223,6 +223,7 @@ def test_call_allowed_for_paid_member():
 
     ent = client.get("/api/v1/calls/entitlement/")
     assert ent.json()["data"]["can_call"] is True
+    assert ent.json()["data"]["can_video"] is True
     assert ent.json()["data"]["ice_servers"]
 
 
@@ -240,6 +241,8 @@ def test_call_allowed_with_10_coins_no_membership():
     ent = client.get("/api/v1/calls/entitlement/")
     data = ent.json()["data"]
     assert data["can_call"] is True
+    assert data["can_video"] is False
+    assert data["audio_points_per_minute"] == 10
     assert data["call_min_coins"] == 10
     assert data["wallet_balance"] == 10
 
