@@ -44,12 +44,17 @@ def has_call_entitlement(user, call_type: str = CallType.AUDIO) -> bool:
     """Premium/Elite members can call; free members can make audio calls
     when they can cover the first started minute. Video is subscription-only."""
     from apps.subscriptions.services import user_has_entitlement, user_tier
+    from apps.wallet.models import ActionCost
     from apps.wallet.services import balance_for
 
     if call_type == CallType.VIDEO:
         return user_tier(user) in {"premium", "elite"}
     has, _value = user_has_entitlement(user, "audio_calls")
-    return has or balance_for(user) >= call_min_coins()
+    if has:
+        return True
+    if not ActionCost.objects.filter(key="audio_call_minute", is_active=True).exists():
+        return False
+    return balance_for(user) >= call_min_coins()
 
 
 def ice_servers() -> list[dict]:
@@ -273,11 +278,11 @@ def bill_call_usage(call: CallSession, *, now=None) -> bool:
                 idempotency_key=f"call:{call.pk}:minute:{minute_number}",
                 description=f"Audio call minute {minute_number}",
             )
-        except wallet_services.InsufficientBalance:
+        except (wallet_services.InsufficientBalance, ValueError) as exc:
             call.status = CallStatus.ENDED
             call.ended_at = now
             call.duration_seconds = max(0, int(elapsed))
-            call.end_reason = "insufficient_points"
+            call.end_reason = "insufficient_points" if isinstance(exc, wallet_services.InsufficientBalance) else "billing_unavailable"
             call.save(update_fields=[
                 "status", "ended_at", "duration_seconds", "end_reason", "updated_at",
             ])
