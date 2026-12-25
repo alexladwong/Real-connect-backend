@@ -151,6 +151,8 @@ class PhotoDetailView(ApiView):
         photo = get_object_or_404(ProfilePhoto, id=photo_id, profile=profile)
         was_primary = photo.is_primary
         photo.image.delete(save=False)
+        photo.card_image.delete(save=False)
+        photo.profile_image.delete(save=False)
         photo.delete()
         if was_primary:
             next_photo = profile.photos.order_by("order", "created_at").first()
