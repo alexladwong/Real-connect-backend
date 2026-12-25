@@ -223,6 +223,46 @@ def test_call_allowed_with_10_coins_no_membership():
     assert data["wallet_balance"] == 10
 
 
+
+def test_free_audio_call_charges_started_minutes_and_ends_when_balance_is_exhausted():
+    from datetime import timedelta
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:metered-audio", description="test",
+    )
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    assert call.status == CallStatus.ACTIVE
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 0
+
+    call_services.bill_call_usage(call, now=call.answered_at + timedelta(seconds=61))
+    call.refresh_from_db()
+    assert call.status == CallStatus.ENDED
+    assert call.end_reason == "insufficient_points"
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 0
+
+
+def test_free_member_cannot_start_video_call_even_with_points():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=500, tx_type="promotional",
+        idempotency_key="promo:free-video-block", description="test",
+    )
+    client = authed("call_a@example.com")
+    resp = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": str(b.id), "call_type": "video"},
+        format="json",
+    )
+    assert resp.status_code == 403
+
+
 def test_call_blocked_below_coin_threshold():
     a, b = _matched()
     wallet_services.credit(
