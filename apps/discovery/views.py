@@ -16,12 +16,6 @@ from apps.common.api_view import ApiView
 
 User = get_user_model()
 
-# Candidates below this compatibility score are hidden from the feed.
-# NOTE: scores are weighted fractions — real profiles with partial overlap
-# typically land around 0.15-0.40, so the threshold must stay low.
-MIN_VISIBLE_SCORE = 0.10
-
-
 def _paid_member_ids(user_ids) -> set:
     """User IDs with a currently-active paid subscription."""
     from apps.subscriptions.models import Subscription, SubscriptionStatus
@@ -56,7 +50,7 @@ class DiscoveryFeedView(ApiView):
                                 "Compatibility",
                                 {
                                     "score": serializers.FloatField(),
-                                    "factors": serializers.DictField(child=serializers.FloatField()),
+                                    "factors": serializers.DictField(),
                                 },
                             ),
                         },
@@ -105,8 +99,8 @@ class DiscoveryFeedView(ApiView):
         scored = []
         for user in ordered_users[:50]:
             score, factors = scoring.score_pair(request.user, user)
-            if score < MIN_VISIBLE_SCORE:
-                continue
+            # Compatibility ranks candidates; it must never decide whether an
+            # otherwise eligible, opted-in member is visible in discovery.
             RecommendationEvent.objects.create(
                 user=request.user, candidate=user, score=score, factors=factors,
             )
