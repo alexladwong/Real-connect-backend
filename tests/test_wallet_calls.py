@@ -264,3 +264,39 @@ def test_call_reject_and_history():
     assert resp.status_code == 200
     results = resp.json()["data"]["results"]
     assert any(c["id"] == str(call.id) for c in results)
+
+
+
+def test_video_call_allowed_for_paid_member_and_type_is_persisted():
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    client = authed("call_a@example.com")
+    resp = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": str(b.id), "call_type": "video"},
+        format="json",
+    )
+    assert resp.status_code == 201, resp.content
+    payload = resp.json()["data"]["call"]
+    assert payload["call_type"] == "video"
+    assert payload["status"] == "ringing"
+
+
+def test_invalid_call_type_is_rejected():
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    client = authed("call_a@example.com")
+    resp = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": str(b.id), "call_type": "screen-share"},
+        format="json",
+    )
+    assert resp.status_code == 400
