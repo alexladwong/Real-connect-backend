@@ -290,7 +290,7 @@ def test_new_call_expires_abandoned_ringing_call_for_same_pair():
     from datetime import timedelta
     from django.utils import timezone
     from apps.calls import services as call_services
-    from apps.calls.models import CallStatus
+    from apps.calls.models import CallSession, CallStatus
 
     a, b = _matched()
     from apps.subscriptions.models import MembershipPlan
@@ -309,6 +309,22 @@ def test_new_call_expires_abandoned_ringing_call_for_same_pair():
     assert first.end_reason == "no_answer"
     assert second.status == CallStatus.RINGING
     assert second.pk != first.pk
+
+
+def test_retrying_same_outgoing_call_reuses_ringing_session():
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    first = call_services.start_call(a, str(b.id), call_type="video")
+    retry = call_services.start_call(a, str(b.id), call_type="video")
+
+    assert retry.pk == first.pk
+    assert retry.status == CallStatus.RINGING
 
 
 def test_invalid_call_type_is_rejected():
