@@ -105,8 +105,8 @@ class WalletConfig(TimeStampedModel):
 
     singleton_key = models.CharField(max_length=20, unique=True, default="default")
     welcome_points = models.PositiveIntegerField(
-        default=50,
-        help_text="Coins granted once a member's profile reaches the completion threshold.",
+        default=500,
+        help_text="Welcome coins granted once when a member registers.",
     )
     low_balance_threshold = models.PositiveIntegerField(default=50)
     profile_reward_min_completion = models.PositiveIntegerField(
