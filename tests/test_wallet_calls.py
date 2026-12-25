@@ -646,7 +646,7 @@ def test_reverse_direction_call_also_blocked():
     sub_services.activate_subscription(user=b, plan=premium, provider="stripe")
 
     call = call_services.start_call(a, str(b.id), call_type="audio")
-    call_services.answer_call(b, call)
+    call = call_services.answer_call(b, call)
     assert call.status == CallStatus.ACTIVE
 
     with pytest.raises(ValidationError):
