@@ -79,7 +79,7 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
             await self.send_json({"type": "error", "code": "send_failed"})
             return
         if isinstance(message, dict) and "error" in message:
-            await self.send_json({"type": "error", "code": "message_blocked", "message": message["error"]})
+            await self.send_json({"type": "error", "code": message.get("code", "message_blocked"), "message": message["error"]})
             return
         await self.channel_layer.group_send(
             self.room_group,
@@ -105,7 +105,9 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
         except Exception as exc:
             logger.warning("WS message persist failed", exc_info=True)
             detail = getattr(exc, "detail", None)
-            return {"error": str(detail) if detail else "send_failed"}
+            message = str(detail) if detail else "send_failed"
+            code = "insufficient_points" if "run out of points" in message.lower() else "message_blocked"
+            return {"error": message, "code": code}
 
     async def _notify_others(self, message_data):
         message_id = message_data.get("id")
