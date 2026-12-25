@@ -45,6 +45,43 @@ def test_discovery_feed_excludes_self_and_lists_others():
     assert str(me.id) not in ids
 
 
+def test_discovery_includes_eligible_legacy_user_without_profile():
+    client, me = authed()
+    other = User.objects.create_user(
+        email="legacy-no-profile@example.com",
+        password=PASSWORD,
+        status=AccountStatus.ACTIVE,
+        date_of_birth="1995-01-01",
+        email_verified_at=timezone.now(),
+    )
+    assert not Profile.objects.filter(user=other).exists()
+
+    resp = client.get("/api/v1/discovery/feed/?mode=global")
+    assert resp.status_code == 200, resp.content
+    ids = [r["user_id"] for r in resp.json()["data"]["results"]]
+    assert str(other.id) in ids
+    assert Profile.objects.filter(user=other).exists()
+
+
+def test_discovery_keeps_new_members_with_no_match_signals_visible():
+    client, me = authed()
+    other = User.objects.create_user(
+        email="new-member@example.com",
+        password=PASSWORD,
+        status=AccountStatus.ACTIVE,
+        date_of_birth="1998-01-01",
+        email_verified_at=timezone.now(),
+    )
+    Profile.objects.create(user=other)
+
+    resp = client.get("/api/v1/discovery/feed/?mode=global")
+    assert resp.status_code == 200, resp.content
+    ids = [r["user_id"] for r in resp.json()["data"]["results"]]
+    assert str(other.id) in ids
+    item = next(r for r in resp.json()["data"]["results"] if r["user_id"] == str(other.id))
+    assert item["compatibility"]["score"] == 0
+
+
 def test_discovery_excludes_swiped():
     client, me = authed()
     other = make_user("o@example.com")
