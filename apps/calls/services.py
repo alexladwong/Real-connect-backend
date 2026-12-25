@@ -72,9 +72,12 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
     if call_type not in CallType.values:
         raise ValidationError({"call_type": "Choose audio or video."})
     if not has_call_entitlement(user, call_type):
-        raise PermissionDenied({
-            "detail": f"Audio and video calling require a paid membership or at least {call_min_coins()} coins."
-        })
+        detail = (
+            "Video calls require an active Premium or Elite membership."
+            if call_type == CallType.VIDEO
+            else f"Audio calls require an active paid entitlement or at least {call_min_coins()} points."
+        )
+        raise PermissionDenied({"detail": detail})
     callee = User.objects.filter(pk=callee_id, deleted_at__isnull=True).first()
     if callee is None or callee.pk == user.pk:
         raise ValidationError({"callee": "User not found."})
@@ -263,7 +266,8 @@ def bill_call_usage(call: CallSession, *, now=None) -> bool:
             call.save(update_fields=[
                 "status", "ended_at", "duration_seconds", "end_reason", "updated_at",
             ])
-            notify_call(call, "ended")
+            _notify_user(call.caller, {"type": "call.ended", "call": _serialize(call)})
+            _notify_user(call.callee, {"type": "call.ended", "call": _serialize(call)})
             return False
         call.billed_minutes = minute_number
 
