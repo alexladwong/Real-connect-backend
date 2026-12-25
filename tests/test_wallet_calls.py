@@ -264,3 +264,108 @@ def test_call_reject_and_history():
     assert resp.status_code == 200
     results = resp.json()["data"]["results"]
     assert any(c["id"] == str(call.id) for c in results)
+
+
+
+def test_video_call_allowed_for_paid_member_and_type_is_persisted():
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    client = authed("call_a@example.com")
+    resp = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": str(b.id), "call_type": "video"},
+        format="json",
+    )
+    assert resp.status_code == 201, resp.content
+    payload = resp.json()["data"]["call"]
+    assert payload["call_type"] == "video"
+    assert payload["status"] == "ringing"
+
+
+def test_new_call_expires_abandoned_ringing_call_for_same_pair():
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallSession, CallStatus
+
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    first = call_services.start_call(a, str(b.id), call_type="video")
+    CallSession.objects.filter(pk=first.pk).update(
+        started_at=timezone.now() - timedelta(seconds=90)
+    )
+
+    second = call_services.start_call(a, str(b.id), call_type="audio")
+
+    first.refresh_from_db()
+    assert first.status == CallStatus.MISSED
+    assert first.end_reason == "no_answer"
+    assert second.status == CallStatus.RINGING
+    assert second.pk != first.pk
+
+
+def test_retrying_same_outgoing_call_reuses_ringing_session():
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    first = call_services.start_call(a, str(b.id), call_type="video")
+    retry = call_services.start_call(a, str(b.id), call_type="video")
+
+    assert retry.pk == first.pk
+    assert retry.status == CallStatus.RINGING
+
+
+def test_invalid_call_type_is_rejected():
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    client = authed("call_a@example.com")
+    resp = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": str(b.id), "call_type": "screen-share"},
+        format="json",
+    )
+    assert resp.status_code == 400
+
+
+
+def test_new_call_expires_active_session_without_recent_heartbeat():
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallSession, CallStatus
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    active = call_services.start_call(a, str(b.id), call_type="audio")
+    CallSession.objects.filter(pk=active.pk).update(
+        status=CallStatus.ACTIVE,
+        answered_at=timezone.now() - timedelta(minutes=4),
+        updated_at=timezone.now() - timedelta(minutes=4),
+    )
+
+    next_call = call_services.start_call(a, str(b.id), call_type="video")
+
+    active.refresh_from_db()
+    assert active.status == CallStatus.ENDED
+    assert active.end_reason == "signaling_timeout"
+    assert next_call.status == CallStatus.RINGING
+    assert next_call.pk != active.pk

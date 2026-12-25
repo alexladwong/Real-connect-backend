@@ -57,7 +57,8 @@ class CallCreateView(ApiView):
         callee_id = request.data.get("callee_id") or request.data.get("user_id")
         if not callee_id:
             raise ValidationError({"callee_id": "Required."})
-        call = services.start_call(request.user, str(callee_id))
+        call_type = str(request.data.get("call_type", "audio")).lower()
+        call = services.start_call(request.user, str(callee_id), call_type=call_type)
         return api_response(
             {"call": CallSessionSerializer(call, context={"request": request}).data,
              "ice_servers": services.ice_servers()},

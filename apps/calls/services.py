@@ -6,7 +6,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from apps.calls.models import CallSession, CallStatus
+from apps.calls.models import CallSession, CallStatus, CallType
 from apps.matchmaking.models import Match, MatchStatus
 from apps.messaging.models import Conversation
 
@@ -65,12 +65,14 @@ def ice_servers() -> list[dict]:
 
 
 @transaction.atomic
-def start_call(user, callee_id: str) -> CallSession:
+def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSession:
     from apps.accounts.models import User
 
+    if call_type not in CallType.values:
+        raise ValidationError({"call_type": "Choose audio or video."})
     if not has_call_entitlement(user):
         raise PermissionDenied({
-            "detail": f"Audio calling requires a paid membership or at least {call_min_coins()} coins."
+            "detail": f"Audio and video calling require a paid membership or at least {call_min_coins()} coins."
         })
     callee = User.objects.filter(pk=callee_id, deleted_at__isnull=True).first()
     if callee is None or callee.pk == user.pk:
@@ -80,15 +82,48 @@ def start_call(user, callee_id: str) -> CallSession:
     if not _can_call(user, callee):
         raise PermissionDenied({"detail": "You can only call matched members."})
 
+    # Recover abandoned ringing calls and active calls whose signaling
+    # connection stopped sending heartbeats. Live clients heartbeat every
+    # 20 seconds; a 90-second lease tolerates short network interruptions.
+    from datetime import timedelta
+
+    now = timezone.now()
+    ringing_cutoff = now - timedelta(seconds=60)
+    active_cutoff = now - timedelta(seconds=180)
+    pair_calls = CallSession.objects.select_for_update().filter(
+        Q(caller=user, callee=callee) | Q(caller=callee, callee=user)
+    )
+    stale_calls = list(pair_calls.filter(
+        Q(status__in=[CallStatus.INITIATED, CallStatus.RINGING], started_at__lt=ringing_cutoff)
+        | Q(status=CallStatus.ACTIVE, updated_at__lt=active_cutoff)
+    ))
+    for stale_call in stale_calls:
+        was_active = stale_call.status == CallStatus.ACTIVE
+        stale_call.status = CallStatus.ENDED if was_active else CallStatus.MISSED
+        stale_call.ended_at = now
+        stale_call.end_reason = "signaling_timeout" if was_active else "no_answer"
+        stale_call.save(update_fields=["status", "ended_at", "end_reason", "updated_at"])
+        notify_call(stale_call, "ended" if was_active else "missed")
+
     # One live call per pair at a time.
-    live = CallSession.objects.filter(
+    live = CallSession.objects.select_for_update().filter(
         status__in=[CallStatus.INITIATED, CallStatus.RINGING, CallStatus.ACTIVE]
     ).filter(Q(caller=user, callee=callee) | Q(caller=callee, callee=user)).first()
     if live:
+        # Retrying the same outgoing request should resume the existing
+        # ringing session, not create a duplicate or strand the caller.
+        if (
+            live.status == CallStatus.RINGING
+            and live.caller_id == user.pk
+            and live.call_type == call_type
+        ):
+            _notify_user(callee, {"type": "call.invite", "call": _serialize(live)})
+            return live
         raise ValidationError({"detail": "A call with this member is already in progress."})
 
     call = CallSession.objects.create(
-        caller=user, callee=callee, status=CallStatus.RINGING, started_at=timezone.now(),
+        caller=user, callee=callee, call_type=call_type,
+        status=CallStatus.RINGING, started_at=timezone.now(),
     )
     _notify_user(callee, {"type": "call.invite", "call": _serialize(call)})
     return call
@@ -102,6 +137,7 @@ def _display_name(user) -> str:
 def _serialize(call: CallSession) -> dict:
     return {
         "id": str(call.pk),
+        "call_type": call.call_type,
         "caller_id": str(call.caller_id),
         "caller_name": _display_name(call.caller),
         "callee_id": str(call.callee_id),
