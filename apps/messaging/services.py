@@ -108,11 +108,17 @@ def send_message(*, conversation, sender, body: str = "", attachment=None, idemp
     with transaction.atomic():
         from apps.subscriptions.services import user_tier
         from apps.wallet import services as wallet_services
-        from apps.wallet.models import WalletTransaction
+        from apps.wallet.models import Wallet, WalletTransaction
 
         client_key = str(idempotency_key or uuid.uuid4().hex).strip()[:100] or uuid.uuid4().hex
         ledger_key = f"message:{sender.pk}:{conversation.pk}:{client_key}"[:160]
         is_free_member = user_tier(sender) == "free"
+
+        if is_free_member:
+            # Serialize concurrent sends for this sender before checking the
+            # idempotency ledger, preventing duplicate uncharged messages.
+            wallet = wallet_services.get_or_create_wallet(sender)
+            Wallet.objects.select_for_update().get(pk=wallet.pk)
 
         if is_free_member:
             existing_charge = WalletTransaction.objects.filter(idempotency_key=ledger_key).first()
