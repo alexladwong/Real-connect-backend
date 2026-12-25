@@ -75,9 +75,8 @@ def credit(*, user, amount: int, tx_type: str, idempotency_key: str,
     )
 
 
-def award_profile_reward(user, *, amount: int | None = None) -> WalletTransaction | None:
-    """One-time coin grant for completing a profile. Idempotent via
-    ``profile_reward:{user_id}``."""
+def award_registration_reward(user, *, amount: int | None = None) -> WalletTransaction | None:
+    """Grant welcome points once when an account is registered."""
     cfg = WalletConfig.get()
     reward = cfg.welcome_points if amount is None else amount
     if reward <= 0:
@@ -86,8 +85,8 @@ def award_profile_reward(user, *, amount: int | None = None) -> WalletTransactio
         user=user,
         amount=reward,
         tx_type=TransactionType.WELCOME_GRANT,
-        idempotency_key=f"profile_reward:{user.pk}",
-        description="Coins for completing your profile",
+        idempotency_key=f"registration_reward:{user.pk}",
+        description="Welcome points for registering on Real-Connect",
         metadata_safe={"reward_coins": reward},
     )
 
