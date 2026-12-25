@@ -341,3 +341,31 @@ def test_invalid_call_type_is_rejected():
         format="json",
     )
     assert resp.status_code == 400
+
+
+
+def test_new_call_expires_active_session_without_recent_heartbeat():
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallSession, CallStatus
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    active = call_services.start_call(a, str(b.id), call_type="audio")
+    CallSession.objects.filter(pk=active.pk).update(
+        status=CallStatus.ACTIVE,
+        answered_at=timezone.now() - timedelta(minutes=3),
+        updated_at=timezone.now() - timedelta(minutes=3),
+    )
+
+    next_call = call_services.start_call(a, str(b.id), call_type="video")
+
+    active.refresh_from_db()
+    assert active.status == CallStatus.ENDED
+    assert active.end_reason == "signaling_timeout"
+    assert next_call.status == CallStatus.RINGING
+    assert next_call.pk != active.pk
