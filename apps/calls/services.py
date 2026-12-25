@@ -31,9 +31,13 @@ def _can_call(user, other) -> bool:
 
 
 def call_min_coins() -> int:
-    from apps.wallet.models import WalletConfig
+    from apps.wallet.models import ActionCost, WalletConfig
 
-    return WalletConfig.get().call_min_coins
+    # Keep the start threshold aligned with the actual first-minute charge.
+    configured_rate = ActionCost.objects.filter(
+        key="audio_call_minute", is_active=True
+    ).values_list("cost_points", flat=True).first()
+    return configured_rate if configured_rate is not None else WalletConfig.get().call_min_coins
 
 
 def has_call_entitlement(user, call_type: str = CallType.AUDIO) -> bool:
