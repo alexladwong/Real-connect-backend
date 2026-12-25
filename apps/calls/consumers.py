@@ -90,8 +90,12 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
     async def disconnect(self, code):
         if hasattr(self, "group"):
             await self.channel_layer.group_discard(self.group, self.channel_name)
+            await self._end_on_disconnect()
 
     async def receive_json(self, content, **kwargs):
+        if content.get("type") == "call.heartbeat":
+            await self._touch_call()
+            return
         if _rate_limited(f"call:{self.user.pk}"):
             await self.send_json({"type": "error", "code": "rate_limited"})
             return
@@ -128,6 +132,24 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
                 services.reject_call(self.user, call)
 
         await _apply()
+
+    @database_sync_to_async
+    def _touch_call(self):
+        from django.utils import timezone
+
+        CallSession.objects.filter(
+            pk=self.call_id,
+            Q(caller=self.user) | Q(callee=self.user),
+            status__in=["initiated", "ringing", "active"],
+        ).update(updated_at=timezone.now())
+
+    @database_sync_to_async
+    def _end_on_disconnect(self):
+        from apps.calls import services
+
+        call = CallSession.objects.filter(pk=self.call_id).first()
+        if call and call.status not in TERMINAL_STATUSES:
+            services.end_call(self.user, call, reason="signaling_disconnected")
 
     @database_sync_to_async
     def _check_participant(self) -> bool:
