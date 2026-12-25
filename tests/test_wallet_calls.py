@@ -49,6 +49,7 @@ def test_registration_reward_is_500_and_profile_saves_do_not_grant():
     assert wallet_services.award_registration_reward(user) is None
     assert WalletTransaction.objects.filter(user=user, tx_type="welcome_grant").count() == 1
 
+
 def test_wallet_balance_endpoint():
     make_user("w2@example.com")
     client = authed("w2@example.com")
@@ -119,7 +120,10 @@ def test_packages_and_costs_listed():
 
     resp = client.get("/api/v1/wallet/costs/")
     assert resp.status_code == 200
-    assert any(c["key"] == "profile_boost" for c in resp.json()["data"]["results"])
+    keys = {c["key"]: c["cost_points"] for c in resp.json()["data"]["results"]}
+    assert keys["profile_boost"] == 50
+    assert keys["message_send"] == 1
+    assert keys["audio_call_minute"] == 10
 
 
 def test_purchase_requires_known_package():
@@ -168,6 +172,23 @@ def test_send_message_blocks_contact_info():
     )
     msg = messaging_services.send_message(conversation=conv, sender=a, body="hello there")
     assert msg.pk is not None
+
+
+
+def test_free_message_requires_one_point_and_does_not_create_message_when_empty():
+    a, b = _matched()
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    with pytest.raises(Exception) as exc:
+        messaging_services.send_message(
+            conversation=conv, sender=a, body="Hello", idempotency_key="empty-wallet-msg",
+        )
+    assert "run out of points" in str(exc.value).lower()
+    assert conv.messages.count() == 0
+    assert wallet_services.balance_for(a) == 0
+
 
 
 # --- audio call entitlement ---
