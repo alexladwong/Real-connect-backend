@@ -202,6 +202,11 @@ def reject_call(user, call: CallSession) -> CallSession:
         raise PermissionDenied("Not a participant.")
     if call.status in TERMINAL_STATUSES:
         return call
+    if call.status == CallStatus.ACTIVE:
+        bill_call_usage(call)
+        call.refresh_from_db()
+        if call.status in TERMINAL_STATUSES:
+            return call
     call.status = CallStatus.REJECTED if user.pk == call.callee_id else CallStatus.ENDED
     call.ended_at = timezone.now()
     call.end_reason = "rejected" if user.pk == call.callee_id else "caller_cancelled"
