@@ -82,24 +82,28 @@ def start_call(user, callee_id: str, call_type: str = CallType.AUDIO) -> CallSes
     if not _can_call(user, callee):
         raise PermissionDenied({"detail": "You can only call matched members."})
 
-    # A browser may lose its signaling socket after the API creates the call.
-    # Expire abandoned ringing sessions for this pair before enforcing the
-    # one-live-call rule. Active calls are never auto-expired here.
+    # Recover abandoned ringing calls and active calls whose signaling
+    # connection stopped sending heartbeats. Live clients heartbeat every
+    # 20 seconds; a 90-second lease tolerates short network interruptions.
     from datetime import timedelta
 
-    stale_cutoff = timezone.now() - timedelta(seconds=60)
-    stale_calls = list(
-        CallSession.objects.select_for_update().filter(
-            status__in=[CallStatus.INITIATED, CallStatus.RINGING],
-            started_at__lt=stale_cutoff,
-        ).filter(Q(caller=user, callee=callee) | Q(caller=callee, callee=user))
+    now = timezone.now()
+    ringing_cutoff = now - timedelta(seconds=60)
+    active_cutoff = now - timedelta(seconds=90)
+    pair_calls = CallSession.objects.select_for_update().filter(
+        Q(caller=user, callee=callee) | Q(caller=callee, callee=user)
     )
+    stale_calls = list(pair_calls.filter(
+        Q(status__in=[CallStatus.INITIATED, CallStatus.RINGING], started_at__lt=ringing_cutoff)
+        | Q(status=CallStatus.ACTIVE, updated_at__lt=active_cutoff)
+    ))
     for stale_call in stale_calls:
-        stale_call.status = CallStatus.MISSED
-        stale_call.ended_at = timezone.now()
-        stale_call.end_reason = "no_answer"
+        was_active = stale_call.status == CallStatus.ACTIVE
+        stale_call.status = CallStatus.ENDED if was_active else CallStatus.MISSED
+        stale_call.ended_at = now
+        stale_call.end_reason = "signaling_timeout" if was_active else "no_answer"
         stale_call.save(update_fields=["status", "ended_at", "end_reason", "updated_at"])
-        notify_call(stale_call, "missed")
+        notify_call(stale_call, "ended" if was_active else "missed")
 
     # One live call per pair at a time.
     live = CallSession.objects.select_for_update().filter(
