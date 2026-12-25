@@ -26,6 +26,7 @@ channels-redis>=4.2,<5.0
 # Security
 argon2-cffi>=23.1,<26.0
 pyotp>=2.9,<3.0
+qrcode>=8.0,<9.0
 webauthn>=2.2,<3.0
 django-axes>=8.0,<9.0
 

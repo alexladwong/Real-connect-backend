@@ -81,6 +81,7 @@ class PasswordChangeSerializer(serializers.Serializer):
 class MFASetupResponseSerializer(serializers.Serializer):
     secret = serializers.CharField()
     otpauth_uri = serializers.CharField()
+    qr_code = serializers.CharField()
 
 
 class MFAVerifySerializer(serializers.Serializer):

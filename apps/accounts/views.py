@@ -456,7 +456,14 @@ class MFASetupView(ApiView):
             defaults={"secret": secret, "is_active": False},
         )
         uri = pyotp.TOTP(secret).provisioning_uri(name=user.email, issuer_name="Real-Connect")
-        return api_response(MFASetupResponseSerializer({"secret": secret, "otpauth_uri": uri}).data)
+        resp = api_response(MFASetupResponseSerializer({
+            "secret": secret,
+            "otpauth_uri": uri,
+            "qr_code": services.totp_qr_data_uri(uri),
+        }).data)
+        # The QR/secret are enrollment credentials — never cache them.
+        resp["Cache-Control"] = "no-store"
+        return resp
 
 
 class MFAEnableView(ApiView):
@@ -519,7 +526,13 @@ class StaffMFASetupView(ApiView):
             defaults={"secret": secret, "is_active": False},
         )
         uri = pyotp.TOTP(secret).provisioning_uri(name=user.email, issuer_name="Real-Connect")
-        return api_response({"secret": secret, "otpauth_uri": uri})
+        resp = api_response({
+            "secret": secret,
+            "otpauth_uri": uri,
+            "qr_code": services.totp_qr_data_uri(uri),
+        })
+        resp["Cache-Control"] = "no-store"
+        return resp
 
 
 class StaffMFAEnableView(ApiView):
