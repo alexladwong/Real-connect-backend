@@ -104,3 +104,23 @@ def fetch_remote_photo(url: str) -> UploadedFile:
     data = b"".join(chunks)
     name = parsed.path.rsplit("/", 1)[-1] or "photo"
     return SimpleUploadedFile(name, data, content_type=content_type or "application/octet-stream")
+
+
+def create_photo_renditions(image_bytes: bytes) -> tuple[bytes, bytes]:
+    """Return 640px card and 1600px profile WebP renditions."""
+    try:
+        source = Image.open(io.BytesIO(image_bytes))
+        source.load()
+    except (UnidentifiedImageError, OSError):
+        raise PhotoValidationError({"image": "Stored photo could not be decoded."})
+
+    source = source.convert("RGBA" if "A" in source.getbands() else "RGB")
+
+    def render(max_dimension: int) -> bytes:
+        image = source.copy()
+        image.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+        output = io.BytesIO()
+        image.save(output, format="WEBP", quality=86, method=6)
+        return output.getvalue()
+
+    return render(640), render(1600)

@@ -32,19 +32,35 @@ class ProfileInterestSerializer(serializers.ModelSerializer):
 
 class ProfilePhotoSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
+    card_url = serializers.SerializerMethodField()
+    profile_url = serializers.SerializerMethodField()
 
     class Meta:
         model = ProfilePhoto
-        fields = ("id", "url", "is_primary", "order", "moderation_status", "created_at")
+        fields = ("id", "url", "card_url", "profile_url", "is_primary", "order", "moderation_status", "created_at")
         read_only_fields = fields
 
-    def get_url(self, obj) -> str | None:
+    def _file_url(self, obj, field_name: str) -> str | None:
         request = self.context.get("request")
         if obj.moderation_status != PhotoModerationStatus.APPROVED:
             return None
-        if request and hasattr(obj.image, "url"):
-            return request.build_absolute_uri(obj.image.url)
-        return None
+        image = getattr(obj, field_name, None)
+        if not image:
+            return None
+        try:
+            url = image.url
+        except (ValueError, OSError):
+            return None
+        return request.build_absolute_uri(url) if request else url
+
+    def get_url(self, obj) -> str | None:
+        return self._file_url(obj, "image")
+
+    def get_card_url(self, obj) -> str | None:
+        return self._file_url(obj, "card_image") or self.get_url(obj)
+
+    def get_profile_url(self, obj) -> str | None:
+        return self._file_url(obj, "profile_image") or self.get_url(obj)
 
 
 class ProfilePreferenceSerializer(serializers.ModelSerializer):

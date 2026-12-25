@@ -182,3 +182,43 @@ def test_public_profile_respects_visibility():
     owner.patch("/api/v1/profiles/profile/", {"visibility": "private"}, format="json")
     resp = viewer.get(f"/api/v1/profiles/profile/public/{owner_id}/")
     assert resp.status_code == 404
+
+
+def test_photo_upload_returns_card_and_profile_renditions():
+    client = authed_client()
+    resp = client.post(
+        "/api/v1/profiles/profile/photos/",
+        {"image": (io.BytesIO(png_bytes((1800, 1200))), "large.png")},
+        format="multipart",
+    )
+    assert resp.status_code == 201, resp.content
+    payload = resp.json()["data"]["photo"]
+    assert payload["url"]
+    assert payload["card_url"].endswith(".webp")
+    assert payload["profile_url"].endswith(".webp")
+
+    photo = ProfilePhoto.objects.get()
+    with Image.open(photo.card_image) as card:
+        assert max(card.size) <= 640
+    with Image.open(photo.profile_image) as profile:
+        assert max(profile.size) <= 1600
+
+
+def test_unapproved_photo_rendition_urls_are_hidden():
+    from apps.profiles.models import PhotoModerationStatus
+
+    client = authed_client()
+    resp = client.post(
+        "/api/v1/profiles/profile/photos/",
+        {"image": (io.BytesIO(png_bytes()), "pending.png")},
+        format="multipart",
+    )
+    assert resp.status_code == 201
+    photo = ProfilePhoto.objects.get()
+    photo.moderation_status = PhotoModerationStatus.PENDING
+    photo.save(update_fields=["moderation_status"])
+    profile_resp = client.get("/api/v1/profiles/profile/")
+    data = profile_resp.json()["data"]["profile"]["photos"][0]
+    assert data["url"] is None
+    assert data["card_url"] is None
+    assert data["profile_url"] is None
