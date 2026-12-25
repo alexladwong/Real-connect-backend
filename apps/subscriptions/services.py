@@ -1,0 +1,171 @@
+"""Subscription and entitlement services."""
+import logging
+from decimal import ROUND_HALF_UP, Decimal
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from apps.subscriptions.models import (
+    EntitlementKey,
+    MembershipPlan,
+    PlanEntitlement,
+    Subscription,
+    SubscriptionStatus,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def seed_default_plans() -> None:
+    """Idempotent default plan catalogue."""
+    plans = {
+        "free": dict(name="Free", price_cents=0, sort_order=0, description="Basic discovery"),
+        "premium": dict(name="Premium", price_cents=999, sort_order=1, description="Advanced discovery and more likes"),
+        "elite": dict(name="Elite", price_cents=1999, sort_order=2, description="All features including travel mode"),
+    }
+    entitlements = {
+        "free": [],
+        "premium": [
+            (EntitlementKey.ADVANCED_DISCOVERY, {"max_distance_km": 500}),
+            (EntitlementKey.EXTRA_LIKES, {"daily_likes": 50}),
+            (EntitlementKey.COMPATIBILITY_INSIGHTS, {}),
+            (EntitlementKey.READ_RECEIPTS, {}),
+            (EntitlementKey.INCOGNITO, {}),
+        ],
+        "elite": [
+            (EntitlementKey.ADVANCED_DISCOVERY, {"max_distance_km": None}),
+            (EntitlementKey.EXTRA_LIKES, {"daily_likes": 200}),
+            (EntitlementKey.COMPATIBILITY_INSIGHTS, {}),
+            (EntitlementKey.TRAVEL_DISCOVERY, {}),
+            (EntitlementKey.PROFILE_BOOST, {}),
+            (EntitlementKey.READ_RECEIPTS, {}),
+            (EntitlementKey.INCOGNITO, {}),
+            (EntitlementKey.PRIORITY_SUPPORT, {}),
+        ],
+    }
+    for tier, data in plans.items():
+        plan, _ = MembershipPlan.objects.get_or_create(
+            tier=tier, defaults=data,
+        )
+        for key, value in entitlements[tier]:
+            PlanEntitlement.objects.get_or_create(plan=plan, key=key, defaults={"value": value})
+
+
+def plan_price_ugx(plan) -> int:
+    """Local mobile-money price in whole UGX.
+
+    GosentePay only collects UGX. The USD plan price is converted with the
+    configurable GOSENTE_UGX_PER_USD rate and rounded to the nearest UGX 500.
+    Free plans stay at zero; paid plans never go below GosentePay's UGX 500
+    minimum.
+    """
+    if plan.price_cents <= 0:
+        return 0
+    rate = Decimal(str(getattr(settings, "GOSENTE_UGX_PER_USD", 3800) or 0))
+    if rate <= 0:
+        return 0
+    raw = (Decimal(plan.price_cents) / Decimal(100)) * rate
+    rounded = (raw / Decimal(500)).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * Decimal(500)
+    return max(500, int(rounded))
+
+
+def get_active_subscription(user) -> Subscription | None:
+    return (
+        Subscription.objects.filter(user=user)
+        .filter(status__in=[SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING])
+        .filter(current_period_end__gt=timezone.now())
+        .select_related("plan")
+        .order_by("-current_period_end")
+        .first()
+    )
+
+
+def user_tier(user) -> str:
+    sub = get_active_subscription(user)
+    return sub.plan.tier if sub else "free"
+
+
+def user_has_entitlement(user, key: str):
+    """Return (has_access, value) for an entitlement key."""
+    sub = get_active_subscription(user)
+    if not sub:
+        # Fall back to free plan entitlements
+        free = MembershipPlan.objects.filter(tier="free", is_active=True).first()
+        if not free:
+            return False, None
+        ent = PlanEntitlement.objects.filter(plan=free, key=key).first()
+        return (bool(ent), ent.value if ent else None)
+    ent = PlanEntitlement.objects.filter(plan=sub.plan, key=key).first()
+    return (bool(ent), ent.value if ent else None)
+
+
+def entitlement_value(user, key: str, default=None):
+    has, value = user_has_entitlement(user, key)
+    return value if has else default
+
+
+@transaction.atomic
+def activate_subscription(*, user, plan: MembershipPlan, provider: str,
+                          provider_subscription_id: str = "",
+                          provider_customer_id: str = "",
+                          period_start=None, period_end=None) -> Subscription:
+    """Create or renew a subscription. Supersedes any existing active one."""
+    now = timezone.now()
+    period_start = period_start or now
+    # monthly default 30 days; yearly handled by caller
+    from dateutil.relativedelta import relativedelta
+    period_end = period_end or (period_start + relativedelta(months=1))
+
+    Subscription.objects.filter(user=user, status__in=[
+        SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING, SubscriptionStatus.PAST_DUE,
+    ]).update(status=SubscriptionStatus.CANCELED, cancel_at_period_end=False)
+
+    sub = Subscription.objects.create(
+        user=user,
+        plan=plan,
+        status=SubscriptionStatus.ACTIVE,
+        current_period_start=period_start,
+        current_period_end=period_end,
+        provider=provider,
+        provider_subscription_id=provider_subscription_id,
+        provider_customer_id=provider_customer_id,
+    )
+    return sub
+
+
+@transaction.atomic
+def cancel_subscription(user) -> Subscription | None:
+    sub = get_active_subscription(user)
+    if not sub:
+        return None
+    # Propagate to the provider first so billing actually stops; the local
+    # flag alone would leave Stripe charging the customer.
+    if sub.provider == "stripe" and sub.provider_subscription_id:
+        from integrations.payments import PaymentNotConfigured, cancel_subscription_at_period_end
+        try:
+            cancel_subscription_at_period_end(sub.provider_subscription_id)
+        except PaymentNotConfigured:
+            pass  # locally-managed subscription (tests/dev without keys)
+        except Exception:
+            logger.exception("Provider cancel failed for subscription %s", sub.id)
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError({"detail": "Could not cancel with the payment provider. Please try again."})
+    sub.cancel_at_period_end = True
+    sub.save(update_fields=["cancel_at_period_end"])
+    return sub
+
+
+def sync_subscription_from_provider(provider_subscription_id: str, *, status=None,
+                                    period_end=None, cancel_at_period_end=None) -> Subscription | None:
+    sub = Subscription.objects.filter(provider_subscription_id=provider_subscription_id).first()
+    if not sub:
+        return None
+    if status:
+        sub.status = status
+    if period_end:
+        sub.current_period_end = period_end
+    if cancel_at_period_end is not None:
+        sub.cancel_at_period_end = cancel_at_period_end
+    sub.save()
+    return sub

@@ -1,0 +1,240 @@
+"""Messaging REST + WebSocket tests."""
+import pytest
+from channels.testing import WebsocketCommunicator
+from django.test import override_settings
+from rest_framework.test import APIClient
+
+from apps.accounts.models import AccountStatus, User
+from apps.matchmaking.services import _create_match
+from apps.messaging.models import Conversation, ConversationMember, Message, MessageReceipt
+
+pytestmark = pytest.mark.django_db
+
+PASSWORD = "Str0ng!Passw0rd"
+
+
+def make_user(email):
+    return User.objects.create_user(
+        email=email, password=PASSWORD, status=AccountStatus.ACTIVE,
+        date_of_birth="1995-01-01",
+    )
+
+
+def authed(email):
+    if not User.objects.filter(email=email).exists():
+        make_user(email)
+    client = APIClient()
+    resp = client.post("/api/v1/auth/login/", {"email": email, "password": PASSWORD}, format="json")
+    assert resp.status_code == 200, resp.content
+    return client
+
+
+def matched_pair():
+    a = make_user("ma@example.com")
+    b = make_user("mb@example.com")
+    _create_match(a, b)
+    return a, b
+
+
+def test_conversation_requires_match():
+    make_user("na@example.com")
+    b = make_user("nb@example.com")
+    client = authed("na@example.com")
+    resp = client.post("/api/v1/conversations/create/", {"user_id": str(b.id)}, format="json")
+    assert resp.status_code == 403
+
+
+def test_conversation_allowed_after_like_without_match():
+    from apps.matchmaking.models import Swipe, SwipeAction
+
+    a = make_user("la@example.com")
+    b = make_user("lb@example.com")
+    Swipe.objects.create(from_user=a, to_user=b, action=SwipeAction.LIKE)
+
+    client_a = authed("la@example.com")
+    resp = client_a.post("/api/v1/conversations/create/", {"user_id": str(b.id)}, format="json")
+    assert resp.status_code == 201, resp.content
+    conv_id = resp.json()["data"]["conversation"]["id"]
+    assert Conversation.objects.get(id=conv_id).match_id is None
+
+    # Reverse direction shares the same conversation
+    client_b = authed("lb@example.com")
+    resp2 = client_b.post("/api/v1/conversations/create/", {"user_id": str(a.id)}, format="json")
+    assert resp2.json()["data"]["conversation"]["id"] == conv_id
+    assert Conversation.objects.count() == 1
+
+
+def test_conversation_allowed_when_other_user_liked_you():
+    from apps.matchmaking.models import Swipe, SwipeAction
+
+    a = make_user("ra@example.com")
+    b = make_user("rb@example.com")
+    Swipe.objects.create(from_user=b, to_user=a, action=SwipeAction.LIKE)
+
+    client_a = authed("ra@example.com")
+    resp = client_a.post("/api/v1/conversations/create/", {"user_id": str(b.id)}, format="json")
+    assert resp.status_code == 201, resp.content
+
+
+def test_conversation_create_and_message():
+    a, b = matched_pair()
+    client_a = authed("ma@example.com")
+    client_b = authed("mb@example.com")
+
+    resp = client_a.post("/api/v1/conversations/create/", {"user_id": str(b.id)}, format="json")
+    assert resp.status_code == 201, resp.content
+    conv_id = resp.json()["data"]["conversation"]["id"]
+
+    # idempotent
+    resp2 = client_b.post("/api/v1/conversations/create/", {"user_id": str(a.id)}, format="json")
+    assert resp2.json()["data"]["conversation"]["id"] == conv_id
+
+    resp = client_a.post(f"/api/v1/conversations/{conv_id}/messages/send/", {
+        "body": "Hello!",
+    }, format="json")
+    assert resp.status_code == 201, resp.content
+    assert Message.objects.filter(body="Hello!").exists()
+    assert MessageReceipt.objects.filter(user=b).exists()
+
+    # list messages as b
+    resp = client_b.get(f"/api/v1/conversations/{conv_id}/messages/")
+    assert resp.status_code == 200
+    msgs = resp.json()["data"]["messages"]
+    assert msgs[0]["body"] == "Hello!"
+
+
+def test_non_member_cannot_read_messages():
+    a, b = matched_pair()
+    make_user("mc@example.com")
+    authed("ma@example.com")
+    client_c = authed("mc@example.com")
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+    Message.objects.create(conversation=conv, sender=a, body="secret")
+
+    resp = client_c.get(f"/api/v1/conversations/{conv.id}/messages/")
+    assert resp.status_code == 404
+
+
+def test_mark_read_and_unread_count():
+    a, b = matched_pair()
+    authed("ma@example.com")
+    client_b = authed("mb@example.com")
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+    Message.objects.create(conversation=conv, sender=a, body="hi")
+
+    resp = client_b.post(f"/api/v1/conversations/{conv.id}/read/")
+    assert resp.status_code == 200
+    assert MessageReceipt.objects.get(user=b).read_at is not None
+
+
+def test_delete_own_message_only():
+    a, b = matched_pair()
+    client_a = authed("ma@example.com")
+    client_b = authed("mb@example.com")
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+    msg = Message.objects.create(conversation=conv, sender=a, body="mine")
+
+    resp = client_b.delete(f"/api/v1/messages/{msg.id}/")
+    assert resp.status_code == 403
+    resp = client_a.delete(f"/api/v1/messages/{msg.id}/")
+    assert resp.status_code == 200
+
+
+def test_reaction_toggle():
+    a, b = matched_pair()
+    client_a = authed("ma@example.com")
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+    msg = Message.objects.create(conversation=conv, sender=b, body="yo")
+
+    resp = client_a.post(f"/api/v1/messages/{msg.id}/reactions/", {"emoji": "👍"}, format="json")
+    assert resp.status_code == 201
+    resp = client_a.post(f"/api/v1/messages/{msg.id}/reactions/", {"emoji": "👍"}, format="json")
+    assert resp.status_code == 200  # toggled off
+
+
+@override_settings(CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}})
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_websocket_send_and_receive():
+    from asgiref.sync import sync_to_async
+    from config.asgi import application
+    from django.test import Client
+
+    a, b = await sync_to_async(matched_pair)()
+
+    @sync_to_async
+    def _setup():
+        conv = Conversation.objects.create(type="direct")
+        ConversationMember.objects.create(conversation=conv, user=a)
+        ConversationMember.objects.create(conversation=conv, user=b)
+        return conv.id
+
+    conv_id = await _setup()
+
+    @sync_to_async
+    def _session():
+        client = Client()
+        client.force_login(a)
+        session = client.session
+        session.save()
+        return session.session_key
+
+    session_key = await _session()
+
+    communicator = WebsocketCommunicator(
+        application, f"/ws/conversations/{conv_id}/",
+        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost")],
+    )
+    connected, _ = await communicator.connect()
+    assert connected
+
+    await communicator.send_json_to({"type": "chat.send", "body": "ws hello"})
+    response = await communicator.receive_json_from(timeout=30)
+    assert response.get("body") == "ws hello" or "ws hello" in str(response)
+    await communicator.disconnect()
+
+
+@override_settings(CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}})
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_websocket_rejects_non_member():
+    from asgiref.sync import sync_to_async
+    from config.asgi import application
+    from django.test import Client
+
+    a, b = await sync_to_async(matched_pair)()
+    outsider = await sync_to_async(make_user)("out@example.com")
+
+    @sync_to_async
+    def _setup():
+        conv = Conversation.objects.create(type="direct")
+        ConversationMember.objects.create(conversation=conv, user=a)
+        ConversationMember.objects.create(conversation=conv, user=b)
+        return conv.id
+
+    conv_id = await _setup()
+
+    @sync_to_async
+    def _session():
+        client = Client()
+        client.force_login(outsider)
+        session = client.session
+        session.save()
+        return session.session_key
+
+    session_key = await _session()
+
+    communicator = WebsocketCommunicator(
+        application, f"/ws/conversations/{conv_id}/",
+        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost")],
+    )
+    connected, code = await communicator.connect()
+    assert not connected

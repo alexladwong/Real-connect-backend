@@ -1,0 +1,201 @@
+"""Call lifecycle services."""
+import logging
+
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from apps.calls.models import CallSession, CallStatus
+from apps.matchmaking.models import Match, MatchStatus
+from apps.messaging.models import Conversation
+
+logger = logging.getLogger(__name__)
+
+TERMINAL_STATUSES = {CallStatus.ENDED, CallStatus.REJECTED, CallStatus.MISSED, CallStatus.FAILED}
+
+
+def _can_call(user, other) -> bool:
+    """Calls allowed between matched users or active conversation members."""
+    if Match.objects.filter(status=MatchStatus.ACTIVE).filter(
+        Q(user_a=user, user_b=other) | Q(user_a=other, user_b=user)
+    ).exists():
+        return True
+    conv = Conversation.objects.filter(
+        members__user=user, members__is_active=True,
+        members__conversation__members__user=other,
+        members__conversation__members__is_active=True,
+    ).first()
+    return conv is not None
+
+
+def call_min_coins() -> int:
+    from apps.wallet.models import WalletConfig
+
+    return WalletConfig.get().call_min_coins
+
+
+def has_call_entitlement(user) -> bool:
+    """Paid members get calls via the audio_calls entitlement; everyone else
+    needs at least ``WalletConfig.call_min_coins`` coins in their wallet."""
+    from apps.subscriptions.services import user_has_entitlement
+    from apps.wallet.services import balance_for
+
+    has, _value = user_has_entitlement(user, "audio_calls")
+    if has:
+        return True
+    return balance_for(user) >= call_min_coins()
+
+
+def ice_servers() -> list[dict]:
+    """Public STUN by default; TURN creds via WEBRTC_ICE_SERVERS env (JSON)."""
+    import json
+
+    from django.conf import settings
+
+    raw = getattr(settings, "WEBRTC_ICE_SERVERS", "") or ""
+    if raw:
+        try:
+            servers = json.loads(raw)
+            if isinstance(servers, list) and servers:
+                return servers
+        except (ValueError, TypeError):
+            logger.warning("WEBRTC_ICE_SERVERS is not valid JSON; using STUN defaults")
+    return [{"urls": "stun:stun.l.google.com:19302"}, {"urls": "stun:stun1.l.google.com:19302"}]
+
+
+@transaction.atomic
+def start_call(user, callee_id: str) -> CallSession:
+    from apps.accounts.models import User
+
+    if not has_call_entitlement(user):
+        raise PermissionDenied({
+            "detail": f"Audio calling requires a paid membership or at least {call_min_coins()} coins."
+        })
+    callee = User.objects.filter(pk=callee_id, deleted_at__isnull=True).first()
+    if callee is None or callee.pk == user.pk:
+        raise ValidationError({"callee": "User not found."})
+    if not getattr(callee, "can_authenticate", False):
+        raise ValidationError({"callee": "This member is not available."})
+    if not _can_call(user, callee):
+        raise PermissionDenied({"detail": "You can only call matched members."})
+
+    # One live call per pair at a time.
+    live = CallSession.objects.filter(
+        status__in=[CallStatus.INITIATED, CallStatus.RINGING, CallStatus.ACTIVE]
+    ).filter(Q(caller=user, callee=callee) | Q(caller=callee, callee=user)).first()
+    if live:
+        raise ValidationError({"detail": "A call with this member is already in progress."})
+
+    call = CallSession.objects.create(
+        caller=user, callee=callee, status=CallStatus.RINGING, started_at=timezone.now(),
+    )
+    _notify_user(callee, {"type": "call.invite", "call": _serialize(call)})
+    return call
+
+
+def _display_name(user) -> str:
+    profile = getattr(user, "profile", None)
+    return (profile.headline if profile else "") or user.email
+
+
+def _serialize(call: CallSession) -> dict:
+    return {
+        "id": str(call.pk),
+        "caller_id": str(call.caller_id),
+        "caller_name": _display_name(call.caller),
+        "callee_id": str(call.callee_id),
+        "status": call.status,
+        "started_at": call.started_at.isoformat() if call.started_at else None,
+    }
+
+
+def _notify_user(user, payload: dict):
+    from asgiref.sync import async_to_sync
+    from channels.layers import get_channel_layer
+
+    layer = get_channel_layer()
+    if layer is None:
+        return
+    try:
+        async_to_sync(layer.group_send)(f"calls_user_{user.pk}", payload)
+    except Exception:
+        logger.warning("Call notify failed for user %s", user.pk, exc_info=True)
+
+
+def notify_call(call: CallSession, event: str, actor=None):
+    """Send a call event to the peer."""
+    peer = call.callee if actor == call.caller else call.caller
+    _notify_user(peer, {"type": f"call.{event}", "call": _serialize(call)})
+
+
+@transaction.atomic
+def answer_call(user, call: CallSession) -> CallSession:
+    call = CallSession.objects.select_for_update().get(pk=call.pk)
+    if call.callee_id != user.pk:
+        raise PermissionDenied("Only the callee can answer.")
+    if call.status != CallStatus.RINGING:
+        raise ValidationError({"detail": "This call is no longer ringing."})
+    call.status = CallStatus.ACTIVE
+    call.answered_at = timezone.now()
+    call.save(update_fields=["status", "answered_at", "updated_at"])
+    notify_call(call, "accepted", actor=user)
+    return call
+
+
+@transaction.atomic
+def reject_call(user, call: CallSession) -> CallSession:
+    call = CallSession.objects.select_for_update().get(pk=call.pk)
+    if user.pk not in (call.caller_id, call.callee_id):
+        raise PermissionDenied("Not a participant.")
+    if call.status in TERMINAL_STATUSES:
+        return call
+    call.status = CallStatus.REJECTED if user.pk == call.callee_id else CallStatus.ENDED
+    call.ended_at = timezone.now()
+    call.end_reason = "rejected" if user.pk == call.callee_id else "caller_cancelled"
+    call.save(update_fields=["status", "ended_at", "end_reason", "updated_at"])
+    notify_call(call, "rejected" if user.pk == call.callee_id else "ended", actor=user)
+    return call
+
+
+@transaction.atomic
+def end_call(user, call: CallSession, reason: str = "hangup") -> CallSession:
+    call = CallSession.objects.select_for_update().get(pk=call.pk)
+    if user.pk not in (call.caller_id, call.callee_id):
+        raise PermissionDenied("Not a participant.")
+    if call.status in TERMINAL_STATUSES:
+        return call
+    now = timezone.now()
+    call.status = CallStatus.ENDED
+    call.ended_at = now
+    call.end_reason = reason[:40]
+    if call.answered_at:
+        call.duration_seconds = max(0, int((now - call.answered_at).total_seconds()))
+    call.save(update_fields=["status", "ended_at", "end_reason", "duration_seconds", "updated_at"])
+    notify_call(call, "ended", actor=user)
+    return call
+
+
+def expire_stale_calls() -> int:
+    """Mark ringing calls older than the ring timeout as missed."""
+    from datetime import timedelta
+
+    cutoff = timezone.now() - timedelta(seconds=60)
+    stale = CallSession.objects.filter(
+        status__in=[CallStatus.INITIATED, CallStatus.RINGING], started_at__lt=cutoff,
+    )
+    count = 0
+    for call in stale:
+        call.status = CallStatus.MISSED
+        call.ended_at = timezone.now()
+        call.end_reason = "no_answer"
+        call.save(update_fields=["status", "ended_at", "end_reason", "updated_at"])
+        notify_call(call, "missed")
+        count += 1
+    return count
+
+
+def call_history(user, limit: int = 50):
+    return CallSession.objects.filter(Q(caller=user) | Q(callee=user)).select_related(
+        "caller__profile", "callee__profile",
+    )[:limit]

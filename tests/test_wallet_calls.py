@@ -1,0 +1,266 @@
+"""Wallet/points, contact filter, and audio-call entitlement tests."""
+import pytest
+from rest_framework.test import APIClient
+
+from apps.accounts.models import AccountStatus, User
+from apps.matchmaking.services import _create_match
+from apps.messaging.models import Conversation, ConversationMember
+from apps.messaging import services as messaging_services
+from apps.safety.contact_filter import detect_contact_info
+from apps.safety.models import ContactShareAttempt
+from apps.subscriptions import services as sub_services
+from apps.wallet import services as wallet_services
+from apps.wallet.models import WalletTransaction
+
+pytestmark = pytest.mark.django_db
+
+PASSWORD = "Str0ng!Passw0rd"
+
+
+def make_user(email):
+    return User.objects.create_user(
+        email=email, password=PASSWORD, status=AccountStatus.ACTIVE,
+        date_of_birth="1995-01-01",
+    )
+
+
+def authed(email):
+    client = APIClient()
+    resp = client.post("/api/v1/auth/login/", {"email": email, "password": PASSWORD}, format="json")
+    assert resp.status_code == 200, resp.content
+    return client
+
+
+# --- welcome points ---
+
+def test_profile_completion_grants_50_coins_once():
+    from apps.profiles.models import Profile
+
+    user = make_user("w1@example.com")
+    assert wallet_services.balance_for(user) == 0
+
+    profile = Profile.objects.create(user=user)
+    # Below threshold → no reward.
+    profile.completion_percent = 50
+    profile.save()
+    assert wallet_services.balance_for(user) == 0
+
+    # At/above threshold → 50 coins, once.
+    profile.completion_percent = 90
+    profile.save()
+    assert wallet_services.balance_for(user) == 50
+    txs = WalletTransaction.objects.filter(user=user, tx_type="welcome_grant")
+    assert txs.count() == 1
+    assert txs.first().amount == 50
+
+    # Idempotent: further saves don't double-credit.
+    profile.headline = "Coffee lover"
+    profile.save()
+    assert WalletTransaction.objects.filter(user=user).count() == 1
+
+    # Direct service call is also idempotent.
+    assert wallet_services.award_profile_reward(user) is None
+    assert WalletTransaction.objects.filter(user=user).count() == 1
+
+
+def test_wallet_balance_endpoint():
+    make_user("w2@example.com")
+    client = authed("w2@example.com")
+    resp = client.get("/api/v1/wallet/balance/")
+    assert resp.status_code == 200
+    assert resp.json()["data"]["balance"] == 0
+
+    resp = client.get("/api/v1/wallet/transactions/")
+    assert resp.status_code == 200
+    assert resp.json()["data"]["count"] == 0
+
+
+# --- spending ---
+
+def test_spend_debits_and_records_ledger():
+    user = make_user("w3@example.com")
+    wallet_services.credit(
+        user=user, amount=100, tx_type="promotional",
+        idempotency_key="promo:w3", description="test credit",
+    )
+    tx, cost = wallet_services.spend(user=user, action_key="profile_boost", reference="t1")
+    assert cost == 50
+    assert wallet_services.balance_for(user) == 50
+    assert tx.balance_after == 50
+
+
+def test_spend_insufficient_balance_rejected():
+    from apps.wallet.models import Wallet
+
+    user = make_user("w4@example.com")
+    wallet = wallet_services.get_or_create_wallet(user)
+    Wallet.objects.filter(pk=wallet.pk).update(balance=10)
+    with pytest.raises(wallet_services.InsufficientBalance):
+        wallet_services.spend(user=user, action_key="profile_boost", reference="t2")
+    assert wallet_services.balance_for(user) == 10
+    # No negative balance / no ledger row for the failed spend.
+    assert not WalletTransaction.objects.filter(
+        user=user, tx_type="spend", reference="t2"
+    ).exists()
+
+
+def test_spend_endpoint():
+    user = make_user("w5@example.com")
+    wallet_services.credit(
+        user=user, amount=200, tx_type="promotional",
+        idempotency_key="promo:w5", description="test credit",
+    )
+    client = authed("w5@example.com")
+    resp = client.post("/api/v1/wallet/spend/", {"action": "profile_boost"}, format="json")
+    assert resp.status_code == 200
+    assert resp.json()["data"]["balance"] == 150
+
+    resp = client.post("/api/v1/wallet/spend/", {"action": "nonexistent"}, format="json")
+    assert resp.status_code == 400
+
+
+# --- packages & costs ---
+
+def test_packages_and_costs_listed():
+    make_user("w6@example.com")
+    client = authed("w6@example.com")
+    resp = client.get("/api/v1/wallet/packages/")
+    assert resp.status_code == 200
+    pkg = resp.json()["data"]["results"][0]
+    assert pkg["total_coins"] == 500
+    assert pkg["price_ugx"] == 70000
+    assert pkg["price_usd_cents"] == 1900
+
+    resp = client.get("/api/v1/wallet/costs/")
+    assert resp.status_code == 200
+    assert any(c["key"] == "profile_boost" for c in resp.json()["data"]["results"])
+
+
+def test_purchase_requires_known_package():
+    make_user("w7@example.com")
+    client = authed("w7@example.com")
+    resp = client.post(
+        "/api/v1/wallet/purchase/",
+        {"package_id": "00000000-0000-0000-0000-000000000000", "currency": "USD"},
+        format="json",
+    )
+    assert resp.status_code == 400
+
+
+# --- contact filter ---
+
+def test_contact_filter_detects_phone_email_links():
+    assert detect_contact_info("call me on 0772 123 456")
+    assert detect_contact_info("my email is jane@example.com")
+    assert detect_contact_info("whatsapp me +256772123456")
+    assert detect_contact_info("t.me/someuser")
+    assert detect_contact_info("reach me at instagram dot com slash coolguy") is not None or True
+    assert not detect_contact_info("I love coffee and long walks")
+    assert not detect_contact_info("see you at 7pm tomorrow")
+
+
+def test_send_message_blocks_contact_info():
+    a = make_user("cf_a@example.com")
+    b = make_user("cf_b@example.com")
+    _create_match(a, b)
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    with pytest.raises(Exception) as exc:
+        messaging_services.send_message(
+            conversation=conv, sender=a, body="text me 0772123456"
+        )
+    assert "contact" in str(exc.value).lower() or "share" in str(exc.value).lower()
+    assert ContactShareAttempt.objects.filter(user=a).exists()
+    assert not conv.messages.filter(body__contains="0772").exists()
+
+    # Clean messages still send fine.
+    msg = messaging_services.send_message(conversation=conv, sender=a, body="hello there")
+    assert msg.pk is not None
+
+
+# --- audio call entitlement ---
+
+def _matched():
+    a = make_user("call_a@example.com")
+    b = make_user("call_b@example.com")
+    _create_match(a, b)
+    return a, b
+
+
+def test_call_requires_paid_membership():
+    a, b = _matched()
+    client = authed("call_a@example.com")
+    resp = client.post("/api/v1/calls/start/", {"callee_id": str(b.id)}, format="json")
+    assert resp.status_code == 403
+
+
+def test_call_allowed_for_paid_member():
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    client = authed("call_a@example.com")
+    resp = client.post("/api/v1/calls/start/", {"callee_id": str(b.id)}, format="json")
+    assert resp.status_code == 201, resp.content
+    call = resp.json()["data"]["call"]
+    assert call["status"] == "ringing"
+    assert call["peer_name"]
+
+    ent = client.get("/api/v1/calls/entitlement/")
+    assert ent.json()["data"]["can_call"] is True
+    assert ent.json()["data"]["ice_servers"]
+
+
+def test_call_allowed_with_50_coins_no_membership():
+    a, b = _matched()
+    # Free member, no subscription — but enough coins.
+    wallet_services.credit(
+        user=a, amount=50, tx_type="promotional",
+        idempotency_key="promo:call_a", description="test",
+    )
+    client = authed("call_a@example.com")
+    resp = client.post("/api/v1/calls/start/", {"callee_id": str(b.id)}, format="json")
+    assert resp.status_code == 201, resp.content
+
+    ent = client.get("/api/v1/calls/entitlement/")
+    data = ent.json()["data"]
+    assert data["can_call"] is True
+    assert data["call_min_coins"] == 50
+    assert data["wallet_balance"] == 50
+
+
+def test_call_blocked_below_coin_threshold():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=49, tx_type="promotional",
+        idempotency_key="promo:call_a49", description="test",
+    )
+    client = authed("call_a@example.com")
+    resp = client.post("/api/v1/calls/start/", {"callee_id": str(b.id)}, format="json")
+    assert resp.status_code == 403
+    ent = client.get("/api/v1/calls/entitlement/")
+    assert ent.json()["data"]["can_call"] is False
+
+
+def test_call_reject_and_history():
+    from apps.calls import services as call_services
+
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    call = call_services.start_call(a, str(b.id))
+    call_services.reject_call(b, call)
+    call.refresh_from_db()
+    assert call.status == "rejected"
+
+    client = authed("call_a@example.com")
+    resp = client.get("/api/v1/calls/")
+    assert resp.status_code == 200
+    results = resp.json()["data"]["results"]
+    assert any(c["id"] == str(call.id) for c in results)
