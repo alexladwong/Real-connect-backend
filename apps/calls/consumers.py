@@ -138,8 +138,7 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
         from django.utils import timezone
 
         CallSession.objects.filter(
-            pk=self.call_id,
-            Q(caller=self.user) | Q(callee=self.user),
+            Q(pk=self.call_id) & (Q(caller=self.user) | Q(callee=self.user)),
             status__in=["initiated", "ringing", "active"],
         ).update(updated_at=timezone.now())
 
