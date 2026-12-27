@@ -128,6 +128,12 @@ def activate_subscription(*, user, plan: MembershipPlan, provider: str,
                           provider_customer_id: str = "",
                           period_start=None, period_end=None) -> Subscription:
     """Create or renew a subscription. Supersedes any existing active one."""
+    # Serialize activation for one account. Stripe may deliver distinct
+    # lifecycle events for the same subscription concurrently; locking the
+    # account row ensures the provider-ID lookup and replacement are atomic
+    # with respect to other activations for this user.
+    user.__class__.objects.select_for_update().only("pk").get(pk=user.pk)
+
     now = timezone.now()
     period_start = period_start or now
     # monthly default 30 days; yearly handled by caller
