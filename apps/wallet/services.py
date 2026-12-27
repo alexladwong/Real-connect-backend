@@ -105,6 +105,8 @@ def spend(*, user, action_key: str, idempotency_key: str,
     cost_obj = ActionCost.objects.filter(key=action_key, is_active=True).first()
     if not cost_obj:
         raise ValueError(f"Unknown or inactive action: {action_key}")
+    if cost_obj.cost_points < 1:
+        raise ValueError(f"Action has an invalid coin cost: {action_key}")
     wallet = get_or_create_wallet(user)
     tx = _apply(
         wallet, amount=-cost_obj.cost_points, tx_type=TransactionType.SPEND,
