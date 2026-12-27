@@ -69,11 +69,12 @@ INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 X_FRAME_OPTIONS = "SAMEORIGIN"
 
 # Jazzmin — branded Django administration interface.
+# Jazzmin — administration aligned with the Next.js frontend design system.
 JAZZMIN_SETTINGS = {
-    "site_title": "Real-Connect Operations",
-    "site_header": "Real-Connect",
-    "site_brand": "Real-Connect",
-    "welcome_sign": "Welcome to Real-Connect Operations",
+    "site_title": "Real-Connect",
+    "site_header": "RealConnect",
+    "site_brand": "RealConnect",
+    "welcome_sign": "Welcome to Real-Connect",
     "copyright": "Real-Connect",
     "site_logo": "realconnect/real-connect-mark.svg",
     "login_logo": "realconnect/real-connect-mark.svg",
@@ -85,6 +86,50 @@ JAZZMIN_SETTINGS = {
     "related_modal_active": True,
     "show_ui_builder": False,
     "changeform_format": "horizontal_tabs",
+    "custom_css": "realconnect/admin.css",
+    "custom_js": None,
+    "use_google_fonts_cdn": False,
+    "show changelist_filter": True,
+    "order_with_respect_to": [
+        "apps.accounts", "apps.profiles", "apps.discovery", "apps.matchmaking",
+        "apps.messaging", "apps.calls", "apps.verification", "apps.safety",
+        "apps.moderation", "apps.subscriptions", "apps.payments", "apps.wallet",
+        "apps.notifications", "apps.ai", "apps.analytics", "apps.audit",
+    ],
+}
+
+JAZZMIN_UI_TWEAKS = {
+    "navbar_small_text": False,
+    "footer_small_text": False,
+    "body_small_text": False,
+    "brand_small_text": False,
+    "brand_colour": "navbar-light",
+    "accent": "accent-danger",
+    "navbar": "navbar-white navbar-light",
+    "no_navbar_border": False,
+    "navbar_fixed": True,
+    "layout_boxed": False,
+    "footer_fixed": False,
+    "sidebar_fixed": True,
+    "sidebar": "sidebar-dark-primary",
+    "sidebar_nav_small_text": False,
+    "sidebar_nav_flat_style": False,
+    "sidebar_nav_legacy_style": False,
+    "sidebar_nav_compact_style": False,
+    "sidebar_nav_child_indent": True,
+    "sidebar_nav_accordion": True,
+    "sidebar_nav_animation_speed": 180,
+    "theme": "litera",
+    "dark_mode_theme": "darkly",
+    "button_classes": {
+        "primary": "btn-primary",
+        "secondary": "btn-outline-secondary",
+        "info": "btn-info",
+        "warning": "btn-warning",
+        "danger": "btn-danger",
+        "success": "btn-success",
+    },
+    "actions_sticky_top": True,
 }
 
 
