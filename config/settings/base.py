@@ -64,6 +64,10 @@ LOCAL_APPS = [
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
+# Allow Django admin related-object modals to render in same-origin frames.
+# This preserves clickjacking protection against framing by other origins.
+X_FRAME_OPTIONS = "SAMEORIGIN"
+
 # Jazzmin — branded Django administration interface.
 JAZZMIN_SETTINGS = {
     "site_title": "Real-Connect Operations",
