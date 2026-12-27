@@ -270,6 +270,9 @@ CSRF_COOKIE_SAMESITE = env("CSRF_COOKIE_SAMESITE", default="Lax")
 SESSION_COOKIE_SECURE = env.bool("SESSION_COOKIE_SECURE", default=False)
 CSRF_COOKIE_SECURE = env.bool("CSRF_COOKIE_SECURE", default=False)
 
+# Optional ICE server list (JSON array). Supply TURN credentials in production.
+WEBRTC_ICE_SERVERS = env("WEBRTC_ICE_SERVERS", default="")
+
 # Redis / Celery / Channels
 REDIS_URL = env("REDIS_URL", default="redis://localhost:6379/0")
 CELERY_BROKER_URL = env("CELERY_BROKER_URL", default=REDIS_URL)
