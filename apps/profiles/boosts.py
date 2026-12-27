@@ -30,7 +30,15 @@ def profile_boost_status(user):
     latest = ProfileBoost.objects.filter(user=user).order_by('-started_at').first()
     try:
         _duration, cooldown_hours = _boost_policy(user)
-        eligible = True
+        profile = Profile.objects.select_related('user').filter(user=user).first()
+        eligible = bool(
+            profile
+            and profile.is_discoverable
+            and profile.visibility == ProfileVisibility.PUBLIC
+        )
+        if eligible:
+            from apps.discovery.selectors import profile_is_verified
+            eligible = profile_is_verified(profile)
     except ValidationError:
         cooldown_hours = 24
         eligible = False
@@ -38,6 +46,7 @@ def profile_boost_status(user):
     can_activate = eligible and active is None and (cooldown_until is None or cooldown_until <= now)
     return {
         "is_active": active is not None,
+        "is_eligible": eligible,
         "started_at": active.started_at if active else None,
         "expires_at": active.expires_at if active else None,
         "cooldown_until": cooldown_until,
