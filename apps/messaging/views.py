@@ -151,7 +151,11 @@ class MessageCreateView(ApiView):
         message = services.send_message(
             conversation=conv, sender=request.user,
             body=data.get("body", ""), attachment=attachment_kwargs,
-            idempotency_key=request.headers.get("Idempotency-Key") or uuid.uuid4().hex,
+            idempotency_key=(
+                request.headers.get("Idempotency-Key")
+                or data.get("idempotency_key")
+                or uuid.uuid4().hex
+            ),
         )
         services.broadcast_message(message)
 
