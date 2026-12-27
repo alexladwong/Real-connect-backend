@@ -159,6 +159,11 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
                 self.room_group,
                 {"type": "chat.message", "message": message},
             )
+            await self.send_json({
+                "type": "chat.sent",
+                "message": message,
+                "idempotency_key": content.get("idempotency_key"),
+            })
         except Exception:
             logger.exception("Message %s persisted but WebSocket broadcast failed", message.get("id"))
             await self.send_json({
