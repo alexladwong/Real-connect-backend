@@ -20,6 +20,7 @@ DEBUG = env("DEBUG")
 ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 
 DJANGO_APPS = [
+    "jazzmin",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -27,6 +28,7 @@ DJANGO_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "django.contrib.gis",
+    "django_filters",
 ]
 
 THIRD_PARTY_APPS = [
@@ -61,6 +63,73 @@ LOCAL_APPS = [
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
+
+# Allow Django admin related-object modals to render in same-origin frames.
+# This preserves clickjacking protection against framing by other origins.
+X_FRAME_OPTIONS = "SAMEORIGIN"
+
+# Jazzmin — branded Django administration interface.
+# Jazzmin — administration aligned with the Next.js frontend design system.
+JAZZMIN_SETTINGS = {
+    "site_title": "Real-Connect",
+    "site_header": "RealConnect",
+    "site_brand": "RealConnect",
+    "welcome_sign": "Welcome to Real-Connect",
+    "copyright": "Real-Connect",
+    "site_logo": "realconnect/real-connect-mark.svg",
+    "login_logo": "realconnect/real-connect-mark.svg",
+    "login_logo_dark": "realconnect/real-connect-mark.svg",
+    "site_icon": "realconnect/real-connect-mark.svg",
+    "site_logo_classes": "img-fluid",
+    "show_sidebar": True,
+    "navigation_expanded": False,
+    "related_modal_active": True,
+    "show_ui_builder": False,
+    "changeform_format": "horizontal_tabs",
+    "custom_css": "realconnect/admin.css",
+    "use_google_fonts_cdn": False,
+    "order_with_respect_to": [
+        "apps.accounts", "apps.profiles", "apps.discovery", "apps.matchmaking",
+        "apps.messaging", "apps.calls", "apps.verification", "apps.safety",
+        "apps.moderation", "apps.subscriptions", "apps.payments", "apps.wallet",
+        "apps.notifications", "apps.ai", "apps.analytics", "apps.audit",
+    ],
+}
+
+JAZZMIN_UI_TWEAKS = {
+    "navbar_small_text": False,
+    "footer_small_text": False,
+    "body_small_text": False,
+    "brand_small_text": False,
+    "brand_colour": "navbar-light",
+    "accent": "accent-danger",
+    "navbar": "navbar-white navbar-light",
+    "no_navbar_border": False,
+    "navbar_fixed": True,
+    "layout_boxed": False,
+    "footer_fixed": False,
+    "sidebar_fixed": True,
+    "sidebar": "sidebar-dark-primary",
+    "sidebar_nav_small_text": False,
+    "sidebar_nav_flat_style": False,
+    "sidebar_nav_legacy_style": False,
+    "sidebar_nav_compact_style": False,
+    "sidebar_nav_child_indent": True,
+    "sidebar_nav_accordion": True,
+    "sidebar_nav_animation_speed": 180,
+    "theme": "litera",
+    "dark_mode_theme": "darkly",
+    "button_classes": {
+        "primary": "btn-primary",
+        "secondary": "btn-outline-secondary",
+        "info": "btn-info",
+        "warning": "btn-warning",
+        "danger": "btn-danger",
+        "success": "btn-success",
+    },
+    "actions_sticky_top": True,
+}
+
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -176,6 +245,13 @@ SPECTACULAR_SETTINGS = {
 }
 
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])
+# The web app sends Idempotency-Key on message sends; it must survive preflight.
+from corsheaders.defaults import default_headers  # noqa: E402
+
+CORS_ALLOW_HEADERS = env.list(
+    "CORS_ALLOW_HEADERS",
+    default=[*default_headers, "idempotency-key"],
+)
 # Cookie-auth POSTs from the web app carry an Origin header; Django's CSRF
 # origin check needs the same allowlist or every mutation 403s.
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=CORS_ALLOWED_ORIGINS)

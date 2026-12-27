@@ -27,6 +27,23 @@ PASSWORD_RESET_TTL = timedelta(hours=1)
 MFA_PENDING_TTL_SECONDS = 300
 
 
+def totp_qr_data_uri(provisioning_uri: str) -> str:
+    """Render an otpauth provisioning URI as an inline SVG QR data URI."""
+    import io
+    from urllib.parse import quote
+
+    import qrcode
+    import qrcode.image.svg
+
+    qr = qrcode.QRCode(box_size=8, border=2)
+    qr.add_data(provisioning_uri)
+    qr.make(fit=True)
+    img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
+    buf = io.BytesIO()
+    img.save(buf)
+    return "data:image/svg+xml;utf8," + quote(buf.getvalue().decode("utf-8"))
+
+
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 

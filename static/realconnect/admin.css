@@ -1,0 +1,282 @@
+/*
+ * Real-Connect Django admin
+ * Mirrors the Next.js frontend palette: midnight, ivory, burgundy and champagne.
+ */
+:root {
+  --rc-midnight: #171b26;
+  --rc-midnight-deep: #10131c;
+  --rc-ivory: #f4eee6;
+  --rc-surface: #fbf8f3;
+  --rc-border: #ddd3c4;
+  --rc-burgundy: #9b596a;
+  --rc-burgundy-dark: #7d4354;
+  --rc-champagne: #c6a66b;
+  --rc-text-muted: #68768d;
+}
+
+body, .content-wrapper {
+  background: var(--rc-ivory) !important;
+  color: var(--rc-midnight) !important;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.main-header.navbar {
+  background: rgba(251, 248, 243, .96) !important;
+  border-bottom: 1px solid var(--rc-border) !important;
+  box-shadow: 0 2px 14px rgba(23, 27, 38, .04);
+}
+
+.main-header .nav-link, .main-header .navbar-nav .nav-link {
+  color: var(--rc-midnight) !important;
+}
+
+.main-sidebar, .main-sidebar::before {
+  background: var(--rc-midnight) !important;
+}
+
+.brand-link {
+  min-height: 68px;
+  display: flex !important;
+  align-items: center;
+  border-bottom: 1px solid rgba(244, 238, 230, .12) !important;
+  color: var(--rc-ivory) !important;
+}
+
+.brand-link .brand-image {
+  max-height: 38px;
+  width: auto;
+  margin-left: .7rem;
+  margin-right: .65rem;
+  opacity: 1;
+  box-shadow: none !important;
+}
+
+.brand-link .brand-text {
+  color: var(--rc-ivory) !important;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.2rem;
+  font-weight: 600 !important;
+  letter-spacing: -.035em;
+}
+
+.sidebar .nav-header {
+  color: #b1bacb !important;
+  font-size: .68rem;
+  letter-spacing: .13em;
+  text-transform: uppercase;
+}
+
+.nav-sidebar .nav-link {
+  margin: 2px 10px;
+  border-radius: 10px !important;
+  color: #d5dae3 !important;
+  transition: background-color .18s ease, color .18s ease;
+}
+
+.nav-sidebar .nav-link:hover {
+  background: rgba(244, 238, 230, .09) !important;
+  color: #fff !important;
+}
+
+.nav-sidebar .nav-link.active,
+.nav-sidebar .menu-open > .nav-link {
+  background: rgba(155, 89, 106, .24) !important;
+  color: #f5dce3 !important;
+  box-shadow: inset 3px 0 0 var(--rc-champagne);
+}
+
+.nav-sidebar .nav-icon {
+  color: var(--rc-champagne) !important;
+}
+
+.content-header h1, .content-header .breadcrumb-item.active {
+  color: var(--rc-midnight) !important;
+}
+
+.content-header h1 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+
+.card, .info-box, .small-box, .callout, .dropdown-menu,
+.modal-content, .form-control, .custom-select, .select2-container--default .select2-selection--single {
+  border-color: var(--rc-border) !important;
+  border-radius: 14px !important;
+}
+
+.card, .info-box, .modal-content, .dropdown-menu {
+  background: var(--rc-surface) !important;
+  box-shadow: 0 8px 28px rgba(23, 27, 38, .045);
+}
+
+.card-header {
+  background: transparent !important;
+  border-bottom: 1px solid var(--rc-border) !important;
+}
+
+.table {
+  color: var(--rc-midnight) !important;
+}
+
+.table thead th {
+  background: #f4eee6 !important;
+  color: #535e73 !important;
+  border-bottom: 1px solid var(--rc-border) !important;
+  font-size: .75rem;
+  letter-spacing: .045em;
+  text-transform: uppercase;
+}
+
+.table td, .table th {
+  border-top-color: #e9dfd0 !important;
+  vertical-align: middle;
+}
+
+.table-striped tbody tr:nth-of-type(odd) {
+  background: rgba(236, 231, 221, .42) !important;
+}
+
+.form-control, .custom-select, .select2-container--default .select2-selection--single {
+  background: #fffdfa !important;
+  color: var(--rc-midnight) !important;
+  min-height: 38px;
+}
+
+.form-control:focus, .custom-select:focus {
+  border-color: var(--rc-burgundy) !important;
+  box-shadow: 0 0 0 .2rem rgba(155, 89, 106, .13) !important;
+}
+
+.btn-primary, .bg-primary, .badge-primary {
+  background-color: var(--rc-burgundy) !important;
+  border-color: var(--rc-burgundy) !important;
+  color: #fff !important;
+}
+
+.btn-primary:hover, .btn-primary:focus {
+  background-color: var(--rc-burgundy-dark) !important;
+  border-color: var(--rc-burgundy-dark) !important;
+}
+
+.btn-outline-primary {
+  color: var(--rc-burgundy) !important;
+  border-color: var(--rc-burgundy) !important;
+}
+
+.btn-outline-primary:hover {
+  color: #fff !important;
+  background: var(--rc-burgundy) !important;
+}
+
+a, .page-link {
+  color: var(--rc-burgundy) !important;
+}
+
+a:hover {
+  color: var(--rc-burgundy-dark) !important;
+}
+
+.page-item.active .page-link {
+  background: var(--rc-burgundy) !important;
+  border-color: var(--rc-burgundy) !important;
+  color: #fff !important;
+}
+
+.main-footer {
+  background: var(--rc-surface) !important;
+  border-top: 1px solid var(--rc-border) !important;
+  color: var(--rc-text-muted) !important;
+}
+
+.login-page {
+  background: radial-gradient(ellipse at top left, #ead7ae 0, transparent 38%),
+              linear-gradient(135deg, #10131c 0%, #171b26 58%, #4a2834 100%) !important;
+}
+
+.login-box .card {
+  border: 1px solid rgba(198, 166, 107, .28) !important;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, .24) !important;
+}
+
+.login-logo, .login-box-msg {
+  color: var(--rc-midnight) !important;
+}
+
+.login-logo {
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.login-logo b {
+  color: var(--rc-burgundy) !important;
+}
+
+@media (max-width: 767.98px) {
+  .content-wrapper { background: var(--rc-ivory) !important; }
+  .content-header h1 { font-size: 1.45rem; }
+  .card { border-radius: 11px !important; }
+}
+
+
+/* Dark mode follows the frontend's midnight surface tokens. */
+html[data-bs-theme="dark"] body {
+  background: var(--rc-midnight-deep) !important;
+  color: var(--rc-ivory) !important;
+}
+html[data-bs-theme="dark"] body .content-wrapper,
+html[data-bs-theme="dark"] body .content-header {
+  background: var(--rc-midnight-deep) !important;
+  color: var(--rc-ivory) !important;
+}
+html[data-bs-theme="dark"] body .content-header h1,
+html[data-bs-theme="dark"] body .content-header .breadcrumb-item,
+html[data-bs-theme="dark"] body .content-header .breadcrumb-item.active,
+html[data-bs-theme="dark"] body .table,
+html[data-bs-theme="dark"] body label,
+html[data-bs-theme="dark"] body .form-check-label {
+  color: var(--rc-ivory) !important;
+}
+html[data-bs-theme="dark"] body .main-header.navbar,
+html[data-bs-theme="dark"] body .card,
+html[data-bs-theme="dark"] body .info-box,
+html[data-bs-theme="dark"] body .modal-content,
+html[data-bs-theme="dark"] body .dropdown-menu,
+html[data-bs-theme="dark"] body .main-footer {
+  background: var(--rc-midnight) !important;
+  color: var(--rc-ivory) !important;
+  border-color: #2c3242 !important;
+}
+html[data-bs-theme="dark"] body .main-header .nav-link,
+html[data-bs-theme="dark"] body .main-footer,
+html[data-bs-theme="dark"] body .card-title,
+html[data-bs-theme="dark"] body .card-body,
+html[data-bs-theme="dark"] body .dropdown-item {
+  color: var(--rc-ivory) !important;
+}
+html[data-bs-theme="dark"] body .card-header,
+html[data-bs-theme="dark"] body .table thead th {
+  background: #1e2331 !important;
+  border-color: #2c3242 !important;
+  color: #d5dae3 !important;
+}
+html[data-bs-theme="dark"] body .table td,
+html[data-bs-theme="dark"] body .table th {
+  border-top-color: #2c3242 !important;
+}
+html[data-bs-theme="dark"] body .table-striped tbody tr:nth-of-type(odd) {
+  background: rgba(255, 255, 255, .025) !important;
+}
+html[data-bs-theme="dark"] body .form-control,
+html[data-bs-theme="dark"] body .custom-select,
+html[data-bs-theme="dark"] body .select2-container--default .select2-selection--single {
+  background: #1e2331 !important;
+  border-color: #3a4150 !important;
+  color: var(--rc-ivory) !important;
+}
+html[data-bs-theme="dark"] body .form-control::placeholder {
+  color: #8794ab !important;
+}
+html[data-bs-theme="dark"] body .page-link {
+  background: var(--rc-midnight) !important;
+  border-color: #3a4150 !important;
+}

@@ -343,3 +343,109 @@ def test_google_login_disabled_without_client_id(settings):
     client = APIClient()
     resp = client.post("/api/v1/auth/google/", {"credential": "fake.jwt.token"})
     assert resp.status_code == 400
+
+
+# --- MFA enrollment security ---
+
+def test_mfa_setup_requires_authentication():
+    client = APIClient()
+    resp = client.post("/api/v1/auth/mfa/setup/", {}, format="json")
+    assert resp.status_code in (401, 403)
+
+
+def test_mfa_setup_returns_qr_no_store_and_no_secret_leak():
+    user = make_user(status=AccountStatus.ACTIVE)
+    client = APIClient()
+    client.force_authenticate(user=user)
+    resp = client.post("/api/v1/auth/mfa/setup/", {}, format="json")
+    assert resp.status_code == 200, resp.content
+    data = resp.json()["data"]
+    assert data["secret"]
+    assert data["otpauth_uri"].startswith("otpauth://totp/")
+    assert data["qr_code"].startswith("data:image/svg+xml")
+    assert resp["Cache-Control"] == "no-store"
+
+    # The TOTP secret must never leak through the profile endpoint.
+    me = client.get("/api/v1/auth/me/").json()["data"]["user"]
+    for leaked in ("secret", "otpauth_uri", "qr_code"):
+        assert leaked not in me
+
+
+def test_mfa_setup_rejected_when_mfa_already_enabled():
+    user = make_user(status=AccountStatus.ACTIVE, mfa_enabled=True)
+    client = APIClient()
+    client.force_authenticate(user=user)
+    resp = client.post("/api/v1/auth/mfa/setup/", {}, format="json")
+    assert resp.status_code == 400
+
+
+def test_staff_mfa_setup_rejects_invalid_token():
+    client = APIClient()
+    resp = client.post(
+        "/api/v1/auth/mfa/staff-setup/", {"mfa_token": "forged-token"}, format="json",
+    )
+    assert resp.status_code == 401
+
+
+def test_staff_mfa_setup_rejects_expired_token(settings, monkeypatch):
+    settings.REQUIRE_MFA_FOR_STAFF = True
+    monkeypatch.setattr(services, "MFA_PENDING_TTL_SECONDS", -1)
+    user = make_user(status=AccountStatus.ACTIVE, is_staff_user=True)
+    token = services.sign_mfa_token(user)
+    client = APIClient()
+    resp = client.post(
+        "/api/v1/auth/mfa/staff-setup/", {"mfa_token": token}, format="json",
+    )
+    assert resp.status_code == 401
+
+
+def test_staff_mfa_setup_rejects_non_staff(settings):
+    settings.REQUIRE_MFA_FOR_STAFF = True
+    user = make_user(status=AccountStatus.ACTIVE)
+    client = APIClient()
+    resp = client.post(
+        "/api/v1/auth/mfa/staff-setup/",
+        {"mfa_token": services.sign_mfa_token(user)}, format="json",
+    )
+    assert resp.status_code == 401
+
+
+def test_staff_mfa_setup_rejects_already_enrolled(settings):
+    settings.REQUIRE_MFA_FOR_STAFF = True
+    user = make_user(status=AccountStatus.ACTIVE, is_staff_user=True, mfa_enabled=True)
+    client = APIClient()
+    resp = client.post(
+        "/api/v1/auth/mfa/staff-setup/",
+        {"mfa_token": services.sign_mfa_token(user)}, format="json",
+    )
+    assert resp.status_code == 401
+
+
+def test_staff_mfa_setup_issues_fresh_qr_each_call(settings):
+    import pyotp
+
+    settings.REQUIRE_MFA_FOR_STAFF = True
+    user = make_user(status=AccountStatus.ACTIVE, is_staff_user=True)
+    client = APIClient()
+    token = services.sign_mfa_token(user)
+
+    resp1 = client.post("/api/v1/auth/mfa/staff-setup/", {"mfa_token": token}, format="json")
+    assert resp1.status_code == 200, resp1.content
+    d1 = resp1.json()["data"]
+    assert d1["qr_code"].startswith("data:image/svg+xml")
+    assert resp1["Cache-Control"] == "no-store"
+
+    resp2 = client.post("/api/v1/auth/mfa/staff-setup/", {"mfa_token": token}, format="json")
+    d2 = resp2.json()["data"]
+    # Re-enrollment rotates the secret: the first QR is invalidated.
+    assert d2["secret"] != d1["secret"]
+
+    # The rotated secret is the one that enables MFA.
+    device = user.mfa_devices.get(name="Authenticator")
+    assert device.secret == d2["secret"]
+    code = pyotp.TOTP(device.secret).now()
+    resp3 = client.post(
+        "/api/v1/auth/mfa/staff-enable/", {"mfa_token": token, "code": code}, format="json",
+    )
+    assert resp3.status_code == 200, resp3.content
+    assert resp3.json()["data"]["user"]["mfa_enabled"] is True
