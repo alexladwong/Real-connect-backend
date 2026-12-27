@@ -9,7 +9,7 @@ from django.utils import timezone
 from apps.accounts.models import AccountStatus, User
 from apps.location.models import LocationPreference, UserLocation
 from apps.matchmaking.models import Match, Swipe
-from apps.profiles.models import ProfileVisibility
+from apps.profiles.models import Profile, ProfileVisibility
 from apps.safety.models import Block
 
 logger = logging.getLogger(__name__)
@@ -50,8 +50,29 @@ def _matched_user_ids(user) -> set:
     return ids
 
 
+def _backfill_eligible_profiles() -> None:
+    """Create default profile rows for legacy active, email-verified accounts.
+
+    Registration now provisions profiles. This one-time, conflict-safe backfill
+    keeps older eligible accounts discoverable without exposing pending or
+    suspended accounts.
+    """
+    missing_ids = User.objects.filter(
+        status=AccountStatus.ACTIVE,
+        email_verified_at__isnull=False,
+        deleted_at__isnull=True,
+        profile__isnull=True,
+    ).values_list("id", flat=True)
+    Profile.objects.bulk_create(
+        (Profile(user_id=user_id) for user_id in missing_ids),
+        ignore_conflicts=True,
+        batch_size=500,
+    )
+
+
 def base_candidate_queryset(user):
     """All users eligible to appear in discovery for `user`."""
+    _backfill_eligible_profiles()
     blocked = _blocked_user_ids(user)
     swiped = _swiped_user_ids(user)
     matched = _matched_user_ids(user)

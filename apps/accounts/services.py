@@ -67,6 +67,14 @@ def _issue_token(model, user, ttl) -> str:
     return raw
 
 
+def ensure_profile(user: User):
+    """Provision the public profile row for a newly registered or legacy account."""
+    from apps.profiles.models import Profile
+
+    profile, _ = Profile.objects.get_or_create(user=user)
+    return profile
+
+
 def register_user(*, email: str, password: str, display_name: str = "",
                   date_of_birth=None, consents: list[dict] | None = None,
                   request=None, next_path: str = "") -> User:
@@ -84,6 +92,7 @@ def register_user(*, email: str, password: str, display_name: str = "",
             date_of_birth=date_of_birth,
             is_adult_confirmed=bool(date_of_birth and _is_adult(date_of_birth)),
         )
+        ensure_profile(user)
 
         for consent in consents or []:
             ConsentRecord.objects.create(
@@ -205,6 +214,7 @@ def create_user_session(request, user: User) -> UserSession:
 
 def establish_session(request, user: User) -> None:
     """Log the user in via Django's session auth and record a UserSession."""
+    ensure_profile(user)
     if not getattr(user, "backend", None):
         user.backend = "apps.accounts.backends.EmailBackend"
     django_login(request, user)
@@ -325,4 +335,5 @@ def login_or_register_google(*, credential: str, request) -> User:
     if not user.can_authenticate:
         raise ValidationError({"credential": "This account cannot sign in."})
 
+    ensure_profile(user)
     return user
