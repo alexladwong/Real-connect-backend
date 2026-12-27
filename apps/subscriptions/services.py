@@ -32,6 +32,7 @@ def seed_default_plans() -> None:
             (EntitlementKey.COMPATIBILITY_INSIGHTS, {}),
             (EntitlementKey.READ_RECEIPTS, {}),
             (EntitlementKey.INCOGNITO, {}),
+            (EntitlementKey.AUDIO_CALLS, {}),
         ],
         "elite": [
             (EntitlementKey.ADVANCED_DISCOVERY, {"max_distance_km": None}),
@@ -42,6 +43,7 @@ def seed_default_plans() -> None:
             (EntitlementKey.READ_RECEIPTS, {}),
             (EntitlementKey.INCOGNITO, {}),
             (EntitlementKey.PRIORITY_SUPPORT, {}),
+            (EntitlementKey.AUDIO_CALLS, {}),
         ],
     }
     for tier, data in plans.items():
@@ -86,18 +88,33 @@ def user_tier(user) -> str:
     return sub.plan.tier if sub else "free"
 
 
+def resolve_entitlements(user) -> dict[str, tuple[bool, object]]:
+    """Resolve every feature entitlement from one authoritative plan snapshot.
+
+    Active subscriptions take precedence; users without one receive only the
+    explicitly configured Free-plan entitlements. Missing plan rows or missing
+    entitlement rows fail closed rather than granting access implicitly.
+    """
+    sub = get_active_subscription(user)
+    plan = sub.plan if sub else MembershipPlan.objects.filter(
+        tier="free", is_active=True,
+    ).first()
+    if not plan:
+        return {key: (False, None) for key in EntitlementKey.values}
+
+    configured = {
+        key: value
+        for key, value in PlanEntitlement.objects.filter(plan=plan).values_list("key", "value")
+    }
+    return {
+        key: (key in configured, configured.get(key))
+        for key in EntitlementKey.values
+    }
+
+
 def user_has_entitlement(user, key: str):
     """Return (has_access, value) for an entitlement key."""
-    sub = get_active_subscription(user)
-    if not sub:
-        # Fall back to free plan entitlements
-        free = MembershipPlan.objects.filter(tier="free", is_active=True).first()
-        if not free:
-            return False, None
-        ent = PlanEntitlement.objects.filter(plan=free, key=key).first()
-        return (bool(ent), ent.value if ent else None)
-    ent = PlanEntitlement.objects.filter(plan=sub.plan, key=key).first()
-    return (bool(ent), ent.value if ent else None)
+    return resolve_entitlements(user).get(key, (False, None))
 
 
 def entitlement_value(user, key: str, default=None):
