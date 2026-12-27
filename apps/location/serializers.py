@@ -38,6 +38,20 @@ class LocationPreferenceSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Invalid discovery mode.")
         return value
 
+    def validate(self, attrs):
+        radius = attrs.get("discovery_radius_km")
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if radius is not None and user and getattr(user, "is_authenticated", False):
+            from apps.subscriptions.services import discovery_distance_limit_km
+
+            maximum = discovery_distance_limit_km(user)
+            if maximum is not None and radius > maximum:
+                raise serializers.ValidationError({
+                    "discovery_radius_km": f"Your current plan allows a maximum nearby radius of {maximum} km."
+                })
+        return attrs
+
 
 class TravelModeSerializer(serializers.ModelSerializer):
     class Meta:
