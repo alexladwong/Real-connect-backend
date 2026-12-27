@@ -1,6 +1,8 @@
 """Shared settings for all environments."""
 from pathlib import Path
 
+from celery.schedules import crontab
+
 import environ
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -284,6 +286,12 @@ CELERY_RESULT_SERIALIZER = "json"
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TIMEZONE = "UTC"
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
+CELERY_BEAT_SCHEDULE = {
+    "grant-monthly-membership-coin-allowances": {
+        "task": "apps.subscriptions.tasks.grant_monthly_membership_coin_allowances",
+        "schedule": crontab(day_of_month="1", hour=0, minute=10),
+    },
+}
 
 CHANNEL_LAYERS = {
     "default": {
