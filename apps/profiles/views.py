@@ -206,11 +206,5 @@ class ProfileBoostView(ApiView):
 
     @extend_schema(responses=ok(name="ProfileBoostActivationResponse"))
     def post(self, request):
-        boost = boosts.activate_profile_boost(request.user)
-        return api_response({
-            "boost": {
-                "is_active": True,
-                "started_at": boost.started_at,
-                "expires_at": boost.expires_at,
-            }
-        })
+        boosts.activate_profile_boost(request.user)
+        return api_response({"boost": boosts.profile_boost_status(request.user)})
