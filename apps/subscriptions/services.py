@@ -146,8 +146,12 @@ def discovery_distance_limit_km(user, *, free_default: int = 100) -> int | None:
     return max(1, maximum)
 
 
-def _grant_membership_coins(subscription: Subscription) -> None:
-    """Grant the plan coin allowance once for this subscription period."""
+def _grant_membership_coins(subscription: Subscription, grant_month=None) -> None:
+    """Grant one monthly allowance, including for annual subscribers.
+
+    The calendar-month idempotency key is shared by activation, payment
+    webhooks and the scheduled grant task, so none can double-credit.
+    """
     allowance = {"premium": 400, "elite": 900}.get(subscription.plan.tier, 0)
     if allowance <= 0:
         return
@@ -155,18 +159,19 @@ def _grant_membership_coins(subscription: Subscription) -> None:
     from apps.wallet.models import TransactionType
     from apps.wallet.services import credit
 
-    period_key = subscription.current_period_start.isoformat()
+    grant_month = grant_month or timezone.localdate()
+    month_key = grant_month.strftime("%Y-%m")
     credit(
         user=subscription.user,
         amount=allowance,
         tx_type=TransactionType.PROMOTIONAL,
-        idempotency_key=f"membership_allowance:{subscription.pk}:{period_key}",
+        idempotency_key=f"membership_allowance:{subscription.pk}:{month_key}",
         reference=str(subscription.pk),
         description=f"{subscription.plan.name} monthly coin allowance",
         metadata_safe={
             "subscription_id": str(subscription.pk),
             "plan_tier": subscription.plan.tier,
-            "period_start": period_key,
+            "grant_month": month_key,
             "coins": allowance,
         },
     )
