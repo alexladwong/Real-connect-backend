@@ -146,8 +146,16 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
         if not body.strip():
             await self.send_json({"type": "error", "code": "empty_message"})
             return
+        idempotency_key = str(content.get("idempotency_key") or "").strip()
+        if not idempotency_key or len(idempotency_key) > 100:
+            await self.send_json({
+                "type": "error",
+                "code": "missing_idempotency_key",
+                "message": "A stable idempotency key is required to send a message.",
+            })
+            return
 
-        message = await self._persist_message(body, content.get("idempotency_key"))
+        message = await self._persist_message(body, idempotency_key)
         if message is None:
             await self.send_json({"type": "error", "code": "send_failed"})
             return
