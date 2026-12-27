@@ -10,6 +10,7 @@ from apps.matchmaking.models import RecommendationEvent
 from apps.profiles.serializers import PublicProfileSerializer
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers
+from rest_framework.exceptions import ValidationError
 
 from apps.common.schema import ok
 from apps.common.api_view import ApiView
@@ -74,7 +75,24 @@ class DiscoveryFeedView(ApiView):
         radius = request.query_params.get("radius_km")
 
         if mode == "nearby":
-            radius_km = int(radius) if radius else None
+            from apps.location.models import LocationPreference
+            from apps.subscriptions.services import discovery_distance_limit_km
+
+            if radius:
+                try:
+                    radius_km = int(radius)
+                except (TypeError, ValueError):
+                    raise ValidationError({"radius_km": "Enter a whole number of kilometres."})
+                if radius_km < 1:
+                    raise ValidationError({"radius_km": "Radius must be at least 1 km."})
+            else:
+                preference = LocationPreference.objects.filter(user=request.user).first()
+                radius_km = preference.discovery_radius_km if preference else 100
+
+            maximum_radius = discovery_distance_limit_km(request.user)
+            if maximum_radius is not None:
+                radius_km = min(radius_km, maximum_radius)
+
             ordered_users = selectors.nearby_candidates(request.user, radius_km)
             if ordered_users is None:
                 mode = "global"
