@@ -20,6 +20,7 @@ DEBUG = env("DEBUG")
 ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 
 DJANGO_APPS = [
+    "jazzmin",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -62,6 +63,21 @@ LOCAL_APPS = [
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
+
+# Jazzmin — branded Django administration interface.
+JAZZMIN_SETTINGS = {
+    "site_title": "Real-Connect Operations",
+    "site_header": "Real-Connect",
+    "site_brand": "Real-Connect",
+    "welcome_sign": "Welcome to Real-Connect Operations",
+    "copyright": "Real-Connect",
+    "show_sidebar": True,
+    "navigation_expanded": False,
+    "related_modal_active": True,
+    "show_ui_builder": False,
+    "changeform_format": "horizontal_tabs",
+}
+
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
