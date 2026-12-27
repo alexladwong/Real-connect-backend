@@ -105,3 +105,27 @@ def test_free_user_cannot_enable_travel_mode_through_profile_preferences():
 
     assert not serializer.is_valid()
     assert "travel_mode_enabled" in serializer.errors
+
+
+def test_provider_subscription_activation_is_idempotent():
+    user = make_user("entitlements-webhook-idempotency@example.com")
+    premium = MembershipPlan.objects.get(tier="premium")
+
+    first = services.activate_subscription(
+        user=user,
+        plan=premium,
+        provider="stripe",
+        provider_subscription_id="sub_realconnect_idempotency",
+    )
+    second = services.activate_subscription(
+        user=user,
+        plan=premium,
+        provider="stripe",
+        provider_subscription_id="sub_realconnect_idempotency",
+    )
+
+    assert first.pk == second.pk
+    assert user.subscriptions.filter(
+        provider="stripe",
+        provider_subscription_id="sub_realconnect_idempotency",
+    ).count() == 1
