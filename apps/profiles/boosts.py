@@ -9,10 +9,11 @@ from apps.profiles.models import Profile, ProfileBoost, ProfileVisibility
 
 
 def _boost_policy(user):
-    from apps.subscriptions.services import resolve_entitlements
+    from apps.subscriptions.models import EntitlementKey
+    from apps.subscriptions.services import user_has_entitlement
 
-    policy = resolve_entitlements(user).get("profile_boost")
-    if policy is None:
+    has_access, policy = user_has_entitlement(user, EntitlementKey.PROFILE_BOOST.value)
+    if not has_access:
         raise ValidationError({"detail": "Profile Boost is available with the Elite membership."})
     if not isinstance(policy, dict):
         policy = {}
