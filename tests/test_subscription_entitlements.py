@@ -15,6 +15,8 @@ from apps.profiles.models import Profile, ProfilePreference
 from apps.profiles.serializers import ProfilePreferenceSerializer
 from apps.messaging.models import MessageStatus
 from apps.messaging.serializers import MessageSerializer
+from apps.location.models import LocationPreference
+from apps.location.serializers import LocationPreferenceSerializer
 from apps.subscriptions import services
 from apps.subscriptions.models import (
     EntitlementKey,
@@ -172,3 +174,32 @@ def test_read_receipt_visibility_follows_viewer_entitlement():
 
     assert free_status == MessageStatus.DELIVERED
     assert premium_status == MessageStatus.READ
+
+
+def test_advanced_discovery_distance_caps_follow_plan_values():
+    services.seed_default_plans()
+    free_user = make_user("entitlements-distance-free@example.com")
+    premium_user = make_user("entitlements-distance-premium@example.com")
+    elite_user = make_user("entitlements-distance-elite@example.com")
+    premium = MembershipPlan.objects.get(tier="premium")
+    elite = MembershipPlan.objects.get(tier="elite")
+    services.activate_subscription(user=premium_user, plan=premium, provider="test")
+    services.activate_subscription(user=elite_user, plan=elite, provider="test")
+
+    assert services.discovery_distance_limit_km(free_user) == 100
+    assert services.discovery_distance_limit_km(premium_user) == 500
+    assert services.discovery_distance_limit_km(elite_user) is None
+
+
+def test_free_user_cannot_raise_nearby_radius_above_default_cap():
+    user = make_user("entitlements-radius-free@example.com")
+    preference = LocationPreference.objects.create(user=user)
+    serializer = LocationPreferenceSerializer(
+        preference,
+        data={"discovery_radius_km": 250},
+        partial=True,
+        context={"request": SimpleNamespace(user=user)},
+    )
+
+    assert not serializer.is_valid()
+    assert "discovery_radius_km" in serializer.errors
