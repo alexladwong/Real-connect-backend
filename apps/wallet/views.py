@@ -78,11 +78,16 @@ class SpendView(ApiView):
     def post(self, request):
         action = str(request.data.get("action", "")).strip()
         reference = str(request.data.get("reference", ""))[:120]
-        idempotency_key = str(
+        client_key = str(
             request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or ""
         ).strip()
-        if not idempotency_key:
-            raise ValidationError({"idempotency_key": "An Idempotency-Key header is required."})
+        if not client_key or len(client_key) > 160:
+            raise ValidationError({"idempotency_key": "A 1–160 character Idempotency-Key is required."})
+        import hashlib
+        idempotency_key = (
+            f"api_spend:{request.user.pk}:{action}:"
+            f"{hashlib.sha256(client_key.encode('utf-8')).hexdigest()}"
+        )
         if action in {"message_send", "audio_call_minute", "profile_boost"}:
             raise ValidationError({
                 "action": "This action is charged automatically when the underlying action succeeds."
