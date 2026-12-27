@@ -108,7 +108,7 @@ def send_message(*, conversation, sender, body: str = "", attachment=None, idemp
     with transaction.atomic():
         from apps.subscriptions.services import user_tier
         from apps.wallet import services as wallet_services
-        from apps.wallet.models import Wallet, WalletTransaction
+        from apps.wallet.models import Wallet
 
         client_key = str(idempotency_key or uuid.uuid4().hex).strip()[:100] or uuid.uuid4().hex
         # Serialize requests per sender so duplicate REST/WS retries return the
