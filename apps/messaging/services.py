@@ -81,7 +81,7 @@ def is_member(user, conversation) -> bool:
     return conversation.members.filter(user=user, is_active=True).exists()
 
 
-def send_message(*, conversation, sender, body: str = "", attachment=None, idempotency_key: str | None = None) -> Message:
+def send_message(*, conversation, sender, idempotency_key: str, body: str = "", attachment=None) -> Message:
     if not body and not attachment:
         raise ValidationError({"detail": "Message body or attachment required."})
 
@@ -110,7 +110,9 @@ def send_message(*, conversation, sender, body: str = "", attachment=None, idemp
         from apps.wallet import services as wallet_services
         from apps.wallet.models import Wallet
 
-        client_key = str(idempotency_key or uuid.uuid4().hex).strip()[:100] or uuid.uuid4().hex
+        client_key = str(idempotency_key or "").strip()
+        if not client_key or len(client_key) > 100:
+            raise ValidationError({"idempotency_key": "A stable 1–100 character idempotency key is required."})
         # Serialize requests per sender so duplicate REST/WS retries return the
         # original message for every membership tier, not just Free billing.
         User.objects.select_for_update().only("pk").get(pk=sender.pk)
