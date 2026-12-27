@@ -76,11 +76,23 @@ class SpendView(ApiView):
         responses=None,
     )
     def post(self, request):
-        action = request.data.get("action", "")
+        action = str(request.data.get("action", "")).strip()
         reference = str(request.data.get("reference", ""))[:120]
+        idempotency_key = str(
+            request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or ""
+        ).strip()
+        if not idempotency_key:
+            raise ValidationError({"idempotency_key": "An Idempotency-Key header is required."})
+        if action in {"message_send", "audio_call_minute", "profile_boost"}:
+            raise ValidationError({
+                "action": "This action is charged automatically when the underlying action succeeds."
+            })
         try:
             tx, cost = services.spend(
-                user=request.user, action_key=action, reference=reference,
+                user=request.user,
+                action_key=action,
+                reference=reference,
+                idempotency_key=idempotency_key,
             )
         except ValueError as exc:
             raise ValidationError({"detail": str(exc)})
