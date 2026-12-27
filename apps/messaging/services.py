@@ -111,25 +111,27 @@ def send_message(*, conversation, sender, body: str = "", attachment=None, idemp
         from apps.wallet.models import Wallet, WalletTransaction
 
         client_key = str(idempotency_key or uuid.uuid4().hex).strip()[:100] or uuid.uuid4().hex
-        ledger_key = f"message:{sender.pk}:{conversation.pk}:{client_key}"[:160]
+        # Serialize requests per sender so duplicate REST/WS retries return the
+        # original message for every membership tier, not just Free billing.
+        User.objects.select_for_update().only("pk").get(pk=sender.pk)
+        existing_message = Message.objects.filter(
+            conversation=conversation, sender=sender, idempotency_key=client_key,
+        ).first()
+        if existing_message:
+            return existing_message
+
+        import hashlib
+        key_digest = hashlib.sha256(client_key.encode("utf-8")).hexdigest()
+        ledger_key = f"message:{sender.pk}:{conversation.pk}:{key_digest}"
         is_free_member = user_tier(sender) == "free"
 
         if is_free_member:
-            # Serialize concurrent sends for this sender before checking the
-            # idempotency ledger, preventing duplicate uncharged messages.
             wallet = wallet_services.get_or_create_wallet(sender)
             Wallet.objects.select_for_update().get(pk=wallet.pk)
 
-        if is_free_member:
-            existing_charge = WalletTransaction.objects.filter(idempotency_key=ledger_key).first()
-            if existing_charge:
-                existing_message_id = (existing_charge.metadata_safe or {}).get("message_id")
-                existing_message = Message.objects.filter(pk=existing_message_id).first()
-                if existing_message:
-                    return existing_message
-
         message = Message.objects.create(
-            conversation=conversation, sender=sender, body=body
+            conversation=conversation, sender=sender, body=body,
+            idempotency_key=client_key,
         )
         if is_free_member:
             try:
