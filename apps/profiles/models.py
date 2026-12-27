@@ -168,3 +168,18 @@ class ProfilePreference(TimeStampedModel):
     )
     global_discovery = models.BooleanField(default=True)
     travel_mode_enabled = models.BooleanField(default=False)
+
+
+
+class ProfileBoost(TimeStampedModel):
+    """Auditable, time-bounded discovery boost for an eligible member."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="profile_boosts"
+    )
+    started_at = models.DateTimeField(default=timezone.now, db_index=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        ordering = ["-started_at"]
+        indexes = [models.Index(fields=["user", "-started_at"])]
