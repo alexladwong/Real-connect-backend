@@ -283,6 +283,18 @@ class CompatibilityView(ApiView):
 
     @extend_schema(responses=CompatibilityResponseSerializer)
     def post(self, request, user_id):
+        from apps.subscriptions.models import EntitlementKey
+        from apps.subscriptions.services import user_has_entitlement
+
+        has_access, _ = user_has_entitlement(
+            request.user, EntitlementKey.COMPATIBILITY_INSIGHTS.value,
+        )
+        if not has_access:
+            return api_response(
+                {"detail": "Compatibility insights require an active Premium or Elite subscription."},
+                status=403,
+            )
+
         limited = _daily_limit_response(request.user)
         if limited:
             return limited
