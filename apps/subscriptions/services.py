@@ -152,6 +152,8 @@ def _grant_membership_coins(subscription: Subscription, grant_month=None) -> Non
     The calendar-month idempotency key is shared by activation, payment
     webhooks and the scheduled grant task, so none can double-credit.
     """
+    if not subscription.current_period_end or subscription.current_period_end <= timezone.now():
+        return
     allowance = {"premium": 400, "elite": 900}.get(subscription.plan.tier, 0)
     if allowance <= 0:
         return
