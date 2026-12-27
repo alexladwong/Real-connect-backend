@@ -69,8 +69,8 @@ def seed_interests(apps, schema_editor):
 
 
 def unseed_interests(apps, schema_editor):
-    Interest = apps.get_model("interests", "Interest")
-    Interest.objects.filter(slug__in=[row[1] for row in INTERESTS]).delete()
+    # Preserve interests that may already be referenced by member profiles.
+    pass
 
 
 class Migration(migrations.Migration):
