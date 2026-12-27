@@ -146,11 +146,14 @@ def discovery_distance_limit_km(user, *, free_default: int = 100) -> int | None:
     return max(1, maximum)
 
 
+@transaction.atomic
 def _grant_membership_coins(subscription: Subscription, grant_month=None) -> None:
-    """Grant one monthly allowance, including for annual subscribers.
+    """Grant one monthly allowance per user, not per subscription record.
 
-    The calendar-month idempotency key is shared by activation, payment
-    webhooks and the scheduled grant task, so none can double-credit.
+    Activation and the monthly task share the same user/month ledger key.
+    If a member upgrades from Premium to Elite during the same month, only
+    the difference is credited once; subscription replacements cannot issue
+    a second full allowance.
     """
     if not subscription.current_period_end or subscription.current_period_end <= timezone.now():
         return
@@ -158,23 +161,60 @@ def _grant_membership_coins(subscription: Subscription, grant_month=None) -> Non
     if allowance <= 0:
         return
 
-    from apps.wallet.models import TransactionType
+    # Serialize grants for this member even when an old subscription is
+    # replaced by a new provider subscription during the same calendar month.
+    subscription.user.__class__.objects.select_for_update().only("pk").get(
+        pk=subscription.user_id,
+    )
+
+    from apps.wallet.models import TransactionType, WalletTransaction
     from apps.wallet.services import credit
 
     grant_month = grant_month or timezone.localdate()
     month_key = grant_month.strftime("%Y-%m")
+    base_key = f"membership_allowance:{subscription.user_id}:{month_key}"
+    existing_grant = WalletTransaction.objects.filter(
+        user_id=subscription.user_id,
+        idempotency_key=base_key,
+        status="completed",
+    ).first()
+
+    if existing_grant is None:
+        credit(
+            user=subscription.user,
+            amount=allowance,
+            tx_type=TransactionType.PROMOTIONAL,
+            idempotency_key=base_key,
+            reference=str(subscription.pk),
+            description=f"{subscription.plan.name} monthly coin allowance",
+            metadata_safe={
+                "subscription_id": str(subscription.pk),
+                "plan_tier": subscription.plan.tier,
+                "grant_month": month_key,
+                "coins": allowance,
+            },
+        )
+        return
+
+    # A mid-month Premium -> Elite upgrade receives only the remaining
+    # allowance, and only once for that user/month.
+    already_granted = max(0, existing_grant.amount)
+    upgrade_delta = allowance - already_granted
+    if upgrade_delta <= 0:
+        return
     credit(
         user=subscription.user,
-        amount=allowance,
+        amount=upgrade_delta,
         tx_type=TransactionType.PROMOTIONAL,
-        idempotency_key=f"membership_allowance:{subscription.pk}:{month_key}",
+        idempotency_key=f"membership_allowance_upgrade:{subscription.user_id}:{month_key}",
         reference=str(subscription.pk),
-        description=f"{subscription.plan.name} monthly coin allowance",
+        description=f"{subscription.plan.name} monthly coin allowance upgrade",
         metadata_safe={
             "subscription_id": str(subscription.pk),
             "plan_tier": subscription.plan.tier,
             "grant_month": month_key,
-            "coins": allowance,
+            "coins": upgrade_delta,
+            "upgrade_from_coins": already_granted,
         },
     )
 
