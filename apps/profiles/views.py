@@ -187,7 +187,9 @@ class PreferencesView(ApiView):
     )
     def patch(self, request):
         pref = self._pref(request)
-        serializer = ProfilePreferenceSerializer(pref, data=request.data, partial=True)
+        serializer = ProfilePreferenceSerializer(
+            pref, data=request.data, partial=True, context={"request": request},
+        )
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return api_response({"preferences": ProfilePreferenceSerializer(pref).data})
