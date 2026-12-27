@@ -6,6 +6,7 @@ def describe_profile_boost_cost(apps, schema_editor):
     ActionCost.objects.filter(key="profile_boost", cost_points=50).update(
         label="Profile boost",
         description="50 coins per 30-minute Elite profile boost; one activation every 24 hours.",
+        is_active=True,
     )
 
 
