@@ -5,10 +5,14 @@ until the planned APK integration/backend deployment verification stage.
 """
 from datetime import timedelta
 
+from types import SimpleNamespace
+
 import pytest
 from django.utils import timezone
 
 from apps.accounts.models import AccountStatus, User
+from apps.profiles.models import Profile, ProfilePreference
+from apps.profiles.serializers import ProfilePreferenceSerializer
 from apps.subscriptions import services
 from apps.subscriptions.models import (
     EntitlementKey,
@@ -85,3 +89,19 @@ def test_expired_subscription_falls_back_to_free_plan_entitlements():
 
     assert resolved[EntitlementKey.AUDIO_CALLS] == (False, None)
     assert services.user_tier(user) == "free"
+
+
+def test_free_user_cannot_enable_travel_mode_through_profile_preferences():
+    user = make_user("entitlements-travel-free@example.com")
+    profile = Profile.objects.create(user=user)
+    preference = ProfilePreference.objects.create(profile=profile)
+
+    serializer = ProfilePreferenceSerializer(
+        preference,
+        data={"travel_mode_enabled": True},
+        partial=True,
+        context={"request": SimpleNamespace(user=user)},
+    )
+
+    assert not serializer.is_valid()
+    assert "travel_mode_enabled" in serializer.errors
