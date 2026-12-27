@@ -146,27 +146,45 @@ def discovery_distance_limit_km(user, *, free_default: int = 100) -> int | None:
     return max(1, maximum)
 
 
+def _grant_membership_coins(subscription: Subscription) -> None:
+    """Grant the plan coin allowance once for this subscription period."""
+    allowance = {"premium": 400, "elite": 900}.get(subscription.plan.tier, 0)
+    if allowance <= 0:
+        return
+
+    from apps.wallet.models import TransactionType
+    from apps.wallet.services import credit
+
+    period_key = subscription.current_period_start.isoformat()
+    credit(
+        user=subscription.user,
+        amount=allowance,
+        tx_type=TransactionType.PROMOTIONAL,
+        idempotency_key=f"membership_allowance:{subscription.pk}:{period_key}",
+        reference=str(subscription.pk),
+        description=f"{subscription.plan.name} monthly coin allowance",
+        metadata_safe={
+            "subscription_id": str(subscription.pk),
+            "plan_tier": subscription.plan.tier,
+            "period_start": period_key,
+            "coins": allowance,
+        },
+    )
+
+
 @transaction.atomic
 def activate_subscription(*, user, plan: MembershipPlan, provider: str,
                           provider_subscription_id: str = "",
                           provider_customer_id: str = "",
                           period_start=None, period_end=None) -> Subscription:
-    """Create or renew a subscription. Supersedes any existing active one."""
-    # Serialize activation for one account. Stripe may deliver distinct
-    # lifecycle events for the same subscription concurrently; locking the
-    # account row ensures the provider-ID lookup and replacement are atomic
-    # with respect to other activations for this user.
+    """Create or renew a subscription and grant its period coin allowance.
+
+    Duplicate provider events without period data retain the existing period,
+    preventing retries from creating another allowance.
+    """
     user.__class__.objects.select_for_update().only("pk").get(pk=user.pk)
 
     now = timezone.now()
-    period_start = period_start or now
-    # monthly default 30 days; yearly handled by caller
-    from dateutil.relativedelta import relativedelta
-    period_end = period_end or (period_start + relativedelta(months=1))
-
-    # Stripe can deliver checkout completion and subscription-created events
-    # independently. Reuse the provider subscription record so both events
-    # cannot create two local memberships for one paid subscription.
     existing = None
     if provider_subscription_id:
         existing = Subscription.objects.select_for_update().filter(
@@ -182,6 +200,16 @@ def activate_subscription(*, user, plan: MembershipPlan, provider: str,
         from rest_framework.exceptions import ValidationError
 
         raise ValidationError({"detail": "This payment subscription is already linked to another account."})
+
+    if existing:
+        period_start = period_start or existing.current_period_start
+        period_end = period_end or existing.current_period_end
+    else:
+        period_start = period_start or now
+
+    if period_end is None:
+        from dateutil.relativedelta import relativedelta
+        period_end = period_start + relativedelta(months=1)
 
     active_subscriptions = Subscription.objects.filter(
         user=user,
@@ -209,19 +237,21 @@ def activate_subscription(*, user, plan: MembershipPlan, provider: str,
             "plan", "status", "current_period_start", "current_period_end",
             "cancel_at_period_end", "provider_customer_id", "updated_at",
         ])
-        return existing
+        subscription = existing
+    else:
+        subscription = Subscription.objects.create(
+            user=user,
+            plan=plan,
+            status=SubscriptionStatus.ACTIVE,
+            current_period_start=period_start,
+            current_period_end=period_end,
+            provider=provider,
+            provider_subscription_id=provider_subscription_id,
+            provider_customer_id=provider_customer_id,
+        )
 
-    return Subscription.objects.create(
-        user=user,
-        plan=plan,
-        status=SubscriptionStatus.ACTIVE,
-        current_period_start=period_start,
-        current_period_end=period_end,
-        provider=provider,
-        provider_subscription_id=provider_subscription_id,
-        provider_customer_id=provider_customer_id,
-    )
-
+    _grant_membership_coins(subscription)
+    return subscription
 
 @transaction.atomic
 def cancel_subscription(user) -> Subscription | None:
