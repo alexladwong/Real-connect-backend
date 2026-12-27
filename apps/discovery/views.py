@@ -149,5 +149,5 @@ class DiscoveryFeedView(ApiView):
                 "compatibility": {"score": score, "factors": factors},
             })
         # Paid members surface first; within each tier, highest compatibility wins.
-        scored.sort(key=lambda r: (not r["is_paid_member"], -r["compatibility"]["score"]))
+        scored.sort(key=lambda r: (not r["is_boosted"], not r["is_paid_member"], -r["compatibility"]["score"]))
         return api_response({"results": scored, "count": len(scored), "mode": mode})
