@@ -112,7 +112,7 @@ class DiscoveryFeedView(ApiView):
                     ),
                     request.user, request.query_params,
                 )
-                ordered_users = sorted(qs, key=lambda u: order[u.id])[:50]
+                ordered_users = sorted(qs, key=lambda u: order[u.id])[:100]
         else:
             candidates = selectors.apply_filters(
                 selectors.base_candidate_queryset(request.user),
@@ -127,6 +127,8 @@ class DiscoveryFeedView(ApiView):
                 user_id__in=[u.id for u in ordered_users], expires_at__gt=timezone.now()
             ).values_list("user_id", flat=True)
         )
+        # Let active boosts enter the scoring window without bypassing filters.
+        ordered_users = sorted(ordered_users, key=lambda user: user.id not in boosted_ids)
         scored = []
         for user in ordered_users[:50]:
             score, factors = scoring.score_pair(request.user, user)
@@ -148,6 +150,6 @@ class DiscoveryFeedView(ApiView):
                 ).data if profile else None,
                 "compatibility": {"score": score, "factors": factors},
             })
-        # Paid members surface first; within each tier, highest compatibility wins.
+        # Active boosts surface first, then paid membership; compatibility remains the final rank.
         scored.sort(key=lambda r: (not r["is_boosted"], not r["is_paid_member"], -r["compatibility"]["score"]))
         return api_response({"results": scored, "count": len(scored), "mode": mode})
