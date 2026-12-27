@@ -159,18 +159,18 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
                 self.room_group,
                 {"type": "chat.message", "message": message},
             )
+        except Exception:
+            logger.exception("Message %s persisted but WebSocket broadcast failed", message.get("id"))
+        try:
             await self.send_json({
                 "type": "chat.sent",
                 "message": message,
                 "idempotency_key": content.get("idempotency_key"),
             })
         except Exception:
-            logger.exception("Message %s persisted but WebSocket broadcast failed", message.get("id"))
-            await self.send_json({
-                "type": "chat.sent",
-                "message": message,
-                "idempotency_key": content.get("idempotency_key"),
-            })
+            # Persistence succeeded; a disconnected sender can safely retry
+            # with the same key and receive this original message.
+            logger.debug("Sender disconnected before message acknowledgement", exc_info=True)
         try:
             await self._notify_others(message)
         except Exception:
