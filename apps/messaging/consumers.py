@@ -93,9 +93,19 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
         await self._safe_send(event["message"] | {"type": "chat.message"})
 
     async def chat_read(self, event):
+        reader_id = str(event.get("user_id") or "")
+        # The reader does not need a receipt of their own event. Only expose
+        # another member's read activity when this viewer has the entitlement.
+        if reader_id and reader_id != str(self.user.pk):
+            from channels.db import database_sync_to_async
+            from apps.messaging.services import can_view_read_receipts
+
+            allowed = await database_sync_to_async(can_view_read_receipts)(self.user)
+            if not allowed:
+                return
         await self._safe_send({
             "type": "chat.read",
-            "user_id": event.get("user_id"),
+            "user_id": reader_id,
         })
 
     async def chat_typing(self, event):
