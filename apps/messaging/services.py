@@ -236,3 +236,12 @@ def conversation_list(user):
         .order_by("-conversation__last_message_at")
     )
     return memberships
+
+
+def can_view_read_receipts(user) -> bool:
+    """Whether this viewer's plan includes message read receipts."""
+    from apps.subscriptions.models import EntitlementKey
+    from apps.subscriptions.services import user_has_entitlement
+
+    has_access, _ = user_has_entitlement(user, EntitlementKey.READ_RECEIPTS.value)
+    return has_access
