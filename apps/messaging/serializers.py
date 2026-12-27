@@ -81,12 +81,16 @@ class MessageSerializer(serializers.ModelSerializer):
         # to a sender whose plan does not include read receipts.
         request = self.context.get("request")
         viewer = getattr(request, "user", None)
-        if (
-            obj.status == MessageStatus.READ
-            and viewer
-            and getattr(viewer, "is_authenticated", False)
-            and viewer.pk == obj.sender_id
-        ):
+        if obj.status == MessageStatus.READ:
+            # Fail closed for internal serialization without a request context,
+            # and for recipients viewing someone else's sent message. A read
+            # receipt is visible only to its sender when that sender is entitled.
+            if (
+                not viewer
+                or not getattr(viewer, "is_authenticated", False)
+                or viewer.pk != obj.sender_id
+            ):
+                return MessageStatus.DELIVERED
             from apps.messaging.services import can_view_read_receipts
 
             if not can_view_read_receipts(viewer):
