@@ -87,9 +87,7 @@ JAZZMIN_SETTINGS = {
     "show_ui_builder": False,
     "changeform_format": "horizontal_tabs",
     "custom_css": "realconnect/admin.css",
-    "custom_js": None,
     "use_google_fonts_cdn": False,
-    "show changelist_filter": True,
     "order_with_respect_to": [
         "apps.accounts", "apps.profiles", "apps.discovery", "apps.matchmaking",
         "apps.messaging", "apps.calls", "apps.verification", "apps.safety",
