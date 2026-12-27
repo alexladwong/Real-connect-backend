@@ -846,3 +846,104 @@ def test_concurrent_spends_cannot_overdraw_same_balance():
     assert sorted(results) == ["insufficient", "ok"]
     assert wallet_services.balance_for(a) == 0
     assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 1
+
+
+def test_free_user_three_messages_deduct_exactly_three_points():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:three-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    for i in range(3):
+        messaging_services.send_message(
+            conversation=conv, sender=a, body=f"msg {i}",
+            idempotency_key=f"three-{i}",
+        )
+
+    assert conv.messages.count() == 3
+    assert wallet_services.balance_for(a) == 7
+    spends = WalletTransaction.objects.filter(user=a, tx_type="spend")
+    assert spends.count() == 3
+    assert sorted(t.amount for t in spends) == [-1, -1, -1]
+    assert {t.balance_after for t in spends} == {9, 8, 7}
+
+
+def test_elite_member_message_is_not_charged():
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    elite = MembershipPlan.objects.get(tier="elite")
+    sub_services.activate_subscription(user=a, plan=elite, provider="stripe")
+    wallet_services.credit(
+        user=a, amount=50, tx_type="promotional",
+        idempotency_key="promo:elite-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    messaging_services.send_message(conversation=conv, sender=a, body="elite hi")
+
+    assert conv.messages.count() == 1
+    assert wallet_services.balance_for(a) == 50
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
+
+
+def test_failed_message_rolls_back_debit():
+    """If billing fails inside the atomic block, no message and no debit remain."""
+    a, b = _matched()
+    # Zero balance: spend raises InsufficientBalance after Message.objects.create
+    # inside the same transaction — both must roll back.
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    from rest_framework.exceptions import ValidationError
+    with pytest.raises(ValidationError):
+        messaging_services.send_message(conversation=conv, sender=a, body="no funds")
+
+    assert conv.messages.count() == 0
+    assert wallet_services.balance_for(a) == 0
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_message_sends_charge_each_accepted_message_once():
+    import threading
+
+    a = make_user("msgrace@example.com")
+    b = make_user("msgrace-b@example.com")
+    _create_match(a, b)
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:msgrace", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    errors = []
+
+    def worker(i):
+        try:
+            messaging_services.send_message(
+                conversation=conv, sender=a, body=f"race {i}",
+                idempotency_key=f"msgrace-{i}",
+            )
+        except Exception as exc:  # noqa: BLE001 - record any failure
+            errors.append(exc.__cause__ or exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=120)
+
+    assert not errors
+    assert conv.messages.count() == 4
+    assert wallet_services.balance_for(a) == 6
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 4

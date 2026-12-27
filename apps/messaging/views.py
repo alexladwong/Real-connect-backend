@@ -167,8 +167,12 @@ class MessageCreateView(ApiView):
                 message.pk,
             )
 
+        from apps.wallet import services as wallet_services
         return api_response(
-            {"message": MessageSerializer(message, context={"request": request}).data},
+            {
+                "message": MessageSerializer(message, context={"request": request}).data,
+                "wallet_balance": wallet_services.balance_for(request.user),
+            },
             status=status.HTTP_201_CREATED,
         )
 
