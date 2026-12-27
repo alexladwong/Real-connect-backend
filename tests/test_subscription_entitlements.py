@@ -13,6 +13,8 @@ from django.utils import timezone
 from apps.accounts.models import AccountStatus, User
 from apps.profiles.models import Profile, ProfilePreference
 from apps.profiles.serializers import ProfilePreferenceSerializer
+from apps.messaging.models import MessageStatus
+from apps.messaging.serializers import MessageSerializer
 from apps.subscriptions import services
 from apps.subscriptions.models import (
     EntitlementKey,
@@ -147,3 +149,26 @@ def test_video_call_access_uses_explicit_plan_entitlement():
 
     assert has_call_entitlement(premium_user, CallType.VIDEO)
     assert not has_call_entitlement(free_user, CallType.VIDEO)
+
+
+def test_read_receipt_visibility_follows_viewer_entitlement():
+    services.seed_default_plans()
+    free_user = make_user("entitlements-read-free@example.com")
+    premium_user = make_user("entitlements-read-premium@example.com")
+    premium = MembershipPlan.objects.get(tier="premium")
+    services.activate_subscription(
+        user=premium_user,
+        plan=premium,
+        provider="test",
+    )
+    message = SimpleNamespace(status=MessageStatus.READ, sender_id=free_user.pk)
+
+    free_status = MessageSerializer(
+        context={"request": SimpleNamespace(user=free_user)},
+    ).get_status(message)
+    premium_status = MessageSerializer(
+        context={"request": SimpleNamespace(user=premium_user)},
+    ).get_status(SimpleNamespace(status=MessageStatus.READ, sender_id=premium_user.pk))
+
+    assert free_status == MessageStatus.DELIVERED
+    assert premium_status == MessageStatus.READ
