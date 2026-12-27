@@ -182,4 +182,4 @@ class ProfileBoost(TimeStampedModel):
 
     class Meta:
         ordering = ["-started_at"]
-        indexes = [models.Index(fields=["user", "-started_at"])]
+        indexes = [models.Index(fields=["user", "-started_at"], name="prof_boost_user_start_idx")]
