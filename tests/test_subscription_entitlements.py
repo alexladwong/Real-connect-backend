@@ -129,3 +129,21 @@ def test_provider_subscription_activation_is_idempotent():
         provider="stripe",
         provider_subscription_id="sub_realconnect_idempotency",
     ).count() == 1
+
+
+def test_video_call_access_uses_explicit_plan_entitlement():
+    from apps.calls.models import CallType
+    from apps.calls.services import has_call_entitlement
+
+    services.seed_default_plans()
+    premium_user = make_user("entitlements-video-premium@example.com")
+    free_user = make_user("entitlements-video-free@example.com")
+    premium = MembershipPlan.objects.get(tier="premium")
+    services.activate_subscription(
+        user=premium_user,
+        plan=premium,
+        provider="test",
+    )
+
+    assert has_call_entitlement(premium_user, CallType.VIDEO)
+    assert not has_call_entitlement(free_user, CallType.VIDEO)
