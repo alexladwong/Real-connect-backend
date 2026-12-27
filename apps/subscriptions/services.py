@@ -134,11 +134,46 @@ def activate_subscription(*, user, plan: MembershipPlan, provider: str,
     from dateutil.relativedelta import relativedelta
     period_end = period_end or (period_start + relativedelta(months=1))
 
+    # Stripe can deliver checkout completion and subscription-created events
+    # independently. Reuse the provider subscription record so both events
+    # cannot create two local memberships for one paid subscription.
+    existing = None
+    if provider_subscription_id:
+        existing = Subscription.objects.select_for_update().filter(
+            provider=provider,
+            provider_subscription_id=provider_subscription_id,
+        ).order_by("-created_at").first()
+
+    if existing and existing.user_id != user.pk:
+        logger.error(
+            "Provider subscription %s is already linked to a different user",
+            provider_subscription_id,
+        )
+        from rest_framework.exceptions import ValidationError
+
+        raise ValidationError({"detail": "This payment subscription is already linked to another account."})
+
     Subscription.objects.filter(user=user, status__in=[
         SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING, SubscriptionStatus.PAST_DUE,
-    ]).update(status=SubscriptionStatus.CANCELED, cancel_at_period_end=False)
+    ]).exclude(pk=existing.pk if existing else None).update(
+        status=SubscriptionStatus.CANCELED, cancel_at_period_end=False,
+    )
 
-    sub = Subscription.objects.create(
+    if existing:
+        existing.plan = plan
+        existing.status = SubscriptionStatus.ACTIVE
+        existing.current_period_start = period_start
+        existing.current_period_end = period_end
+        existing.cancel_at_period_end = False
+        if provider_customer_id:
+            existing.provider_customer_id = provider_customer_id
+        existing.save(update_fields=[
+            "plan", "status", "current_period_start", "current_period_end",
+            "cancel_at_period_end", "provider_customer_id", "updated_at",
+        ])
+        return existing
+
+    return Subscription.objects.create(
         user=user,
         plan=plan,
         status=SubscriptionStatus.ACTIVE,
@@ -148,7 +183,6 @@ def activate_subscription(*, user, plan: MembershipPlan, provider: str,
         provider_subscription_id=provider_subscription_id,
         provider_customer_id=provider_customer_id,
     )
-    return sub
 
 
 @transaction.atomic
