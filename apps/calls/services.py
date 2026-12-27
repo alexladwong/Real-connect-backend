@@ -43,13 +43,15 @@ def call_min_coins() -> int:
 def has_call_entitlement(user, call_type: str = CallType.AUDIO) -> bool:
     """Premium/Elite members can call; free members can make audio calls
     when they can cover the first started minute. Video is subscription-only."""
-    from apps.subscriptions.services import user_has_entitlement, user_tier
+    from apps.subscriptions.models import EntitlementKey
+    from apps.subscriptions.services import user_has_entitlement
     from apps.wallet.models import ActionCost
     from apps.wallet.services import balance_for
 
     if call_type == CallType.VIDEO:
-        return user_tier(user) in {"premium", "elite"}
-    has, _value = user_has_entitlement(user, "audio_calls")
+        has_video, _value = user_has_entitlement(user, EntitlementKey.VIDEO_CALLS.value)
+        return has_video
+    has, _value = user_has_entitlement(user, EntitlementKey.AUDIO_CALLS.value)
     if has:
         return True
     if not ActionCost.objects.filter(key="audio_call_minute", is_active=True).exists():
