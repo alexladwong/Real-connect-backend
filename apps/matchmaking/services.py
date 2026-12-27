@@ -86,7 +86,7 @@ def swipe(user, target_id: str, action: str) -> dict:
             likes_today = Swipe.objects.filter(
                 from_user=user,
                 action=SwipeAction.LIKE,
-                created_at__gte=today_start,
+                updated_at__gte=today_start,
             ).count()
             if likes_today >= daily_limit:
                 raise MatchmakingError({
