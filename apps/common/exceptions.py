@@ -18,9 +18,19 @@ def exception_handler(exc, context):
 
     response = drf_exception_handler(exc, context)
     if response is None:
-        logger.exception("Unhandled API exception", exc_info=exc)
+        request = context.get("request")
+        request_id = getattr(request, "request_id", None) if request else None
+        logger.exception(
+            "Unhandled API exception (request_id=%s)", request_id, exc_info=exc,
+        )
         return Response(
-            {"error": {"code": "internal_error", "message": "An unexpected error occurred."}},
+            {
+                "error": {
+                    "code": "internal_error",
+                    "message": "An unexpected error occurred.",
+                    "request_id": request_id,
+                }
+            },
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
