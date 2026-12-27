@@ -13,14 +13,31 @@ from apps.accounts.models import AccountStatus, User
 from config.routing import websocket_urlpatterns
 
 
+class UserScopeMiddleware:
+    """Inject a test user into the ASGI scope without a session backend."""
+
+    def __init__(self, application, user):
+        self.application = application
+        self.user = user
+
+    async def __call__(self, scope, receive, send):
+        scope = dict(scope)
+        scope["user"] = self.user
+        return await self.application(scope, receive, send)
+
+
 @pytest.fixture
 def in_memory_channel_layer(settings):
     """Keep consumer tests isolated from a developer's Redis process."""
     settings.CHANNEL_LAYERS = {
         "default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}
     }
-    # Resolve the layer after applying the test setting.
     return get_channel_layer()
+
+
+def communicator_for(path, user):
+    application = UserScopeMiddleware(URLRouter(websocket_urlpatterns), user)
+    return WebsocketCommunicator(application, path)
 
 
 @database_sync_to_async
@@ -37,11 +54,7 @@ def create_active_user(email="realtime@example.com"):
 @pytest.mark.django_db(transaction=True)
 async def test_call_lobby_accepts_active_authenticated_user(in_memory_channel_layer):
     user = await create_active_user()
-    communicator = WebsocketCommunicator(
-        URLRouter(websocket_urlpatterns),
-        "/ws/calls/lobby/",
-        user=user,
-    )
+    communicator = communicator_for("/ws/calls/lobby/", user)
 
     connected, _ = await communicator.connect()
     assert connected is True
@@ -52,11 +65,7 @@ async def test_call_lobby_accepts_active_authenticated_user(in_memory_channel_la
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_call_lobby_rejects_anonymous_user(in_memory_channel_layer):
-    communicator = WebsocketCommunicator(
-        URLRouter(websocket_urlpatterns),
-        "/ws/calls/lobby/",
-        user=AnonymousUser(),
-    )
+    communicator = communicator_for("/ws/calls/lobby/", AnonymousUser())
 
     connected, _ = await communicator.connect()
     assert connected is False
@@ -66,11 +75,7 @@ async def test_call_lobby_rejects_anonymous_user(in_memory_channel_layer):
 @pytest.mark.django_db(transaction=True)
 async def test_call_socket_rejects_authenticated_non_participant(in_memory_channel_layer):
     user = await create_active_user("not-a-participant@example.com")
-    communicator = WebsocketCommunicator(
-        URLRouter(websocket_urlpatterns),
-        f"/ws/calls/{uuid.uuid4()}/",
-        user=user,
-    )
+    communicator = communicator_for(f"/ws/calls/{uuid.uuid4()}/", user)
 
     connected, _ = await communicator.connect()
     assert connected is False
@@ -80,11 +85,7 @@ async def test_call_socket_rejects_authenticated_non_participant(in_memory_chann
 @pytest.mark.django_db(transaction=True)
 async def test_conversation_socket_rejects_authenticated_non_member(in_memory_channel_layer):
     user = await create_active_user("not-a-member@example.com")
-    communicator = WebsocketCommunicator(
-        URLRouter(websocket_urlpatterns),
-        f"/ws/conversations/{uuid.uuid4()}/",
-        user=user,
-    )
+    communicator = communicator_for(f"/ws/conversations/{uuid.uuid4()}/", user)
 
     connected, _ = await communicator.connect()
     assert connected is False
