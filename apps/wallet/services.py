@@ -95,15 +95,17 @@ def award_registration_reward(user, *, amount: int | None = None) -> WalletTrans
     )
 
 
-def spend(*, user, action_key: str, reference: str = "",
-          idempotency_key: str | None = None, description: str = "",
+def spend(*, user, action_key: str, idempotency_key: str,
+          reference: str = "", description: str = "",
           actor=None, metadata_safe: dict | None = None) -> tuple[WalletTransaction | None, int]:
-    """Debit points for a configured action. Returns (tx, cost)."""
+    """Debit points for a configured action. A stable idempotency key is mandatory."""
+    key = str(idempotency_key or "").strip()
+    if not key or len(key) > 160:
+        raise ValueError("A stable idempotency key of 1–160 characters is required.")
     cost_obj = ActionCost.objects.filter(key=action_key, is_active=True).first()
     if not cost_obj:
         raise ValueError(f"Unknown or inactive action: {action_key}")
     wallet = get_or_create_wallet(user)
-    key = idempotency_key or f"spend:{user.pk}:{action_key}:{reference or timezone.now().isoformat()}"
     tx = _apply(
         wallet, amount=-cost_obj.cost_points, tx_type=TransactionType.SPEND,
         idempotency_key=key, reference=reference,
