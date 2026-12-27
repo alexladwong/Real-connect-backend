@@ -153,9 +153,17 @@ def activate_subscription(*, user, plan: MembershipPlan, provider: str,
 
         raise ValidationError({"detail": "This payment subscription is already linked to another account."})
 
-    Subscription.objects.filter(user=user, status__in=[
-        SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING, SubscriptionStatus.PAST_DUE,
-    ]).exclude(pk=existing.pk if existing else None).update(
+    active_subscriptions = Subscription.objects.filter(
+        user=user,
+        status__in=[
+            SubscriptionStatus.ACTIVE,
+            SubscriptionStatus.TRIALING,
+            SubscriptionStatus.PAST_DUE,
+        ],
+    )
+    if existing:
+        active_subscriptions = active_subscriptions.exclude(pk=existing.pk)
+    active_subscriptions.update(
         status=SubscriptionStatus.CANCELED, cancel_at_period_end=False,
     )
 
