@@ -32,6 +32,8 @@ def seed_default_plans() -> None:
             (EntitlementKey.COMPATIBILITY_INSIGHTS, {}),
             (EntitlementKey.READ_RECEIPTS, {}),
             (EntitlementKey.INCOGNITO, {}),
+            (EntitlementKey.AUDIO_CALLS, {}),
+            (EntitlementKey.VIDEO_CALLS, {}),
         ],
         "elite": [
             (EntitlementKey.ADVANCED_DISCOVERY, {"max_distance_km": None}),
@@ -42,6 +44,8 @@ def seed_default_plans() -> None:
             (EntitlementKey.READ_RECEIPTS, {}),
             (EntitlementKey.INCOGNITO, {}),
             (EntitlementKey.PRIORITY_SUPPORT, {}),
+            (EntitlementKey.AUDIO_CALLS, {}),
+            (EntitlementKey.VIDEO_CALLS, {}),
         ],
     }
     for tier, data in plans.items():
@@ -86,18 +90,33 @@ def user_tier(user) -> str:
     return sub.plan.tier if sub else "free"
 
 
+def resolve_entitlements(user) -> dict[str, tuple[bool, object]]:
+    """Resolve every feature entitlement from one authoritative plan snapshot.
+
+    Active subscriptions take precedence; users without one receive only the
+    explicitly configured Free-plan entitlements. Missing plan rows or missing
+    entitlement rows fail closed rather than granting access implicitly.
+    """
+    sub = get_active_subscription(user)
+    plan = sub.plan if sub else MembershipPlan.objects.filter(
+        tier="free", is_active=True,
+    ).first()
+    if not plan:
+        return {key: (False, None) for key in EntitlementKey.values}
+
+    configured = {
+        key: value
+        for key, value in PlanEntitlement.objects.filter(plan=plan).values_list("key", "value")
+    }
+    return {
+        key: (key in configured, configured.get(key))
+        for key in EntitlementKey.values
+    }
+
+
 def user_has_entitlement(user, key: str):
     """Return (has_access, value) for an entitlement key."""
-    sub = get_active_subscription(user)
-    if not sub:
-        # Fall back to free plan entitlements
-        free = MembershipPlan.objects.filter(tier="free", is_active=True).first()
-        if not free:
-            return False, None
-        ent = PlanEntitlement.objects.filter(plan=free, key=key).first()
-        return (bool(ent), ent.value if ent else None)
-    ent = PlanEntitlement.objects.filter(plan=sub.plan, key=key).first()
-    return (bool(ent), ent.value if ent else None)
+    return resolve_entitlements(user).get(key, (False, None))
 
 
 def entitlement_value(user, key: str, default=None):
@@ -105,34 +124,181 @@ def entitlement_value(user, key: str, default=None):
     return value if has else default
 
 
+def discovery_distance_limit_km(user, *, free_default: int = 100) -> int | None:
+    """Return the maximum nearby-discovery radius allowed by the user's plan.
+
+    Free members retain the existing 100 km default. Paid plans can override
+    that cap through the ADVANCED_DISCOVERY entitlement value; None means
+    the plan has no distance ceiling (Elite).
+    """
+    value = entitlement_value(user, EntitlementKey.ADVANCED_DISCOVERY.value)
+    if value is None:
+        return free_default
+    if not isinstance(value, dict) or "max_distance_km" not in value:
+        return free_default
+    maximum = value["max_distance_km"]
+    if maximum is None:
+        return None
+    try:
+        maximum = int(maximum)
+    except (TypeError, ValueError):
+        return free_default
+    return max(1, maximum)
+
+
+@transaction.atomic
+def _grant_membership_coins(subscription: Subscription, grant_month=None) -> None:
+    """Grant one monthly allowance per user, not per subscription record.
+
+    Activation and the monthly task share the same user/month ledger key.
+    If a member upgrades from Premium to Elite during the same month, only
+    the difference is credited once; subscription replacements cannot issue
+    a second full allowance.
+    """
+    if not subscription.current_period_end or subscription.current_period_end <= timezone.now():
+        return
+    allowance = {"premium": 400, "elite": 900}.get(subscription.plan.tier, 0)
+    if allowance <= 0:
+        return
+
+    # Serialize grants for this member even when an old subscription is
+    # replaced by a new provider subscription during the same calendar month.
+    subscription.user.__class__.objects.select_for_update().only("pk").get(
+        pk=subscription.user_id,
+    )
+
+    from apps.wallet.models import TransactionType, WalletTransaction
+    from apps.wallet.services import credit
+
+    grant_month = grant_month or timezone.localdate()
+    month_key = grant_month.strftime("%Y-%m")
+    base_key = f"membership_allowance:{subscription.user_id}:{month_key}"
+    existing_grant = WalletTransaction.objects.filter(
+        user_id=subscription.user_id,
+        idempotency_key=base_key,
+        status="completed",
+    ).first()
+
+    if existing_grant is None:
+        credit(
+            user=subscription.user,
+            amount=allowance,
+            tx_type=TransactionType.PROMOTIONAL,
+            idempotency_key=base_key,
+            reference=str(subscription.pk),
+            description=f"{subscription.plan.name} monthly coin allowance",
+            metadata_safe={
+                "subscription_id": str(subscription.pk),
+                "plan_tier": subscription.plan.tier,
+                "grant_month": month_key,
+                "coins": allowance,
+            },
+        )
+        return
+
+    # A mid-month Premium -> Elite upgrade receives only the remaining
+    # allowance, and only once for that user/month.
+    already_granted = max(0, existing_grant.amount)
+    upgrade_delta = allowance - already_granted
+    if upgrade_delta <= 0:
+        return
+    credit(
+        user=subscription.user,
+        amount=upgrade_delta,
+        tx_type=TransactionType.PROMOTIONAL,
+        idempotency_key=f"membership_allowance_upgrade:{subscription.user_id}:{month_key}",
+        reference=str(subscription.pk),
+        description=f"{subscription.plan.name} monthly coin allowance upgrade",
+        metadata_safe={
+            "subscription_id": str(subscription.pk),
+            "plan_tier": subscription.plan.tier,
+            "grant_month": month_key,
+            "coins": upgrade_delta,
+            "upgrade_from_coins": already_granted,
+        },
+    )
+
+
 @transaction.atomic
 def activate_subscription(*, user, plan: MembershipPlan, provider: str,
                           provider_subscription_id: str = "",
                           provider_customer_id: str = "",
                           period_start=None, period_end=None) -> Subscription:
-    """Create or renew a subscription. Supersedes any existing active one."""
+    """Create or renew a subscription and grant its period coin allowance.
+
+    Duplicate provider events without period data retain the existing period,
+    preventing retries from creating another allowance.
+    """
+    user.__class__.objects.select_for_update().only("pk").get(pk=user.pk)
+
     now = timezone.now()
-    period_start = period_start or now
-    # monthly default 30 days; yearly handled by caller
-    from dateutil.relativedelta import relativedelta
-    period_end = period_end or (period_start + relativedelta(months=1))
+    existing = None
+    if provider_subscription_id:
+        existing = Subscription.objects.select_for_update().filter(
+            provider=provider,
+            provider_subscription_id=provider_subscription_id,
+        ).order_by("-created_at").first()
 
-    Subscription.objects.filter(user=user, status__in=[
-        SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING, SubscriptionStatus.PAST_DUE,
-    ]).update(status=SubscriptionStatus.CANCELED, cancel_at_period_end=False)
+    if existing and existing.user_id != user.pk:
+        logger.error(
+            "Provider subscription %s is already linked to a different user",
+            provider_subscription_id,
+        )
+        from rest_framework.exceptions import ValidationError
 
-    sub = Subscription.objects.create(
+        raise ValidationError({"detail": "This payment subscription is already linked to another account."})
+
+    if existing:
+        period_start = period_start or existing.current_period_start
+        period_end = period_end or existing.current_period_end
+    else:
+        period_start = period_start or now
+
+    if period_end is None:
+        from dateutil.relativedelta import relativedelta
+        period_end = period_start + relativedelta(months=1)
+
+    active_subscriptions = Subscription.objects.filter(
         user=user,
-        plan=plan,
-        status=SubscriptionStatus.ACTIVE,
-        current_period_start=period_start,
-        current_period_end=period_end,
-        provider=provider,
-        provider_subscription_id=provider_subscription_id,
-        provider_customer_id=provider_customer_id,
+        status__in=[
+            SubscriptionStatus.ACTIVE,
+            SubscriptionStatus.TRIALING,
+            SubscriptionStatus.PAST_DUE,
+        ],
     )
-    return sub
+    if existing:
+        active_subscriptions = active_subscriptions.exclude(pk=existing.pk)
+    active_subscriptions.update(
+        status=SubscriptionStatus.CANCELED, cancel_at_period_end=False,
+    )
 
+    if existing:
+        existing.plan = plan
+        existing.status = SubscriptionStatus.ACTIVE
+        existing.current_period_start = period_start
+        existing.current_period_end = period_end
+        existing.cancel_at_period_end = False
+        if provider_customer_id:
+            existing.provider_customer_id = provider_customer_id
+        existing.save(update_fields=[
+            "plan", "status", "current_period_start", "current_period_end",
+            "cancel_at_period_end", "provider_customer_id", "updated_at",
+        ])
+        subscription = existing
+    else:
+        subscription = Subscription.objects.create(
+            user=user,
+            plan=plan,
+            status=SubscriptionStatus.ACTIVE,
+            current_period_start=period_start,
+            current_period_end=period_end,
+            provider=provider,
+            provider_subscription_id=provider_subscription_id,
+            provider_customer_id=provider_customer_id,
+        )
+
+    _grant_membership_coins(subscription)
+    return subscription
 
 @transaction.atomic
 def cancel_subscription(user) -> Subscription | None:

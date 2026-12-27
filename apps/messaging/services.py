@@ -80,7 +80,7 @@ def is_member(user, conversation) -> bool:
     return conversation.members.filter(user=user, is_active=True).exists()
 
 
-def send_message(*, conversation, sender, body: str = "", attachment=None) -> Message:
+def send_message(*, conversation, sender, idempotency_key: str, body: str = "", attachment=None) -> Message:
     if not body and not attachment:
         raise ValidationError({"detail": "Message body or attachment required."})
 
@@ -105,9 +105,61 @@ def send_message(*, conversation, sender, body: str = "", attachment=None) -> Me
         raise PermissionDenied("Messaging is unavailable.")
 
     with transaction.atomic():
+        from apps.subscriptions.services import user_tier
+        from apps.wallet import services as wallet_services
+        from apps.wallet.models import Wallet
+
+        client_key = str(idempotency_key or "").strip()
+        if not client_key or len(client_key) > 100:
+            raise ValidationError({"idempotency_key": "A stable 1–100 character idempotency key is required."})
+        # Serialize requests per sender so duplicate REST/WS retries return the
+        # original message for every membership tier, not just Free billing.
+        User.objects.select_for_update().only("pk").get(pk=sender.pk)
+        existing_message = Message.objects.filter(
+            conversation=conversation, sender=sender, idempotency_key=client_key,
+        ).first()
+        if existing_message:
+            return existing_message
+
+        import hashlib
+        key_digest = hashlib.sha256(client_key.encode("utf-8")).hexdigest()
+        ledger_key = f"message:{sender.pk}:{conversation.pk}:{key_digest}"
+        is_free_member = user_tier(sender) == "free"
+
+        if is_free_member:
+            wallet = wallet_services.get_or_create_wallet(sender)
+            Wallet.objects.select_for_update().get(pk=wallet.pk)
+
         message = Message.objects.create(
-            conversation=conversation, sender=sender, body=body
+            conversation=conversation, sender=sender, body=body,
+            idempotency_key=client_key,
         )
+        if is_free_member:
+            try:
+                charge, _cost = wallet_services.spend(
+                    user=sender,
+                    action_key="message_send",
+                    reference=str(message.pk),
+                    idempotency_key=ledger_key,
+                    description="Free member message",
+                    metadata_safe={"message_id": str(message.pk), "conversation_id": str(conversation.pk)},
+                )
+            except wallet_services.InsufficientBalance as exc:
+                raise ValidationError({
+                    "detail": "You have run out of points. Buy more points or upgrade your membership.",
+                    "balance": exc.balance,
+                    "required": exc.required,
+                }) from exc
+            except ValueError as exc:
+                raise ValidationError({"detail": "Messaging billing is temporarily unavailable. Please try again."}) from exc
+            if charge:
+                charge.metadata_safe = {
+                    **(charge.metadata_safe or {}),
+                    "message_id": str(message.pk),
+                    "conversation_id": str(conversation.pk),
+                }
+                charge.save(update_fields=["metadata_safe", "updated_at"])
+
         if attachment:
             message.attachments.create(**attachment)
         conversation.last_message_at = timezone.now()
@@ -127,17 +179,24 @@ def broadcast_message(message: Message) -> None:
 
     from rest_framework.utils.encoders import JSONEncoder
 
-    channel_layer = get_channel_layer()
-    if channel_layer is None:
-        return
-    from apps.messaging.serializers import MessageSerializer
-    payload = {
-        "type": "chat.message",
-        "message": json.loads(json.dumps(MessageSerializer(message).data, cls=JSONEncoder)),
-    }
-    async_to_sync(channel_layer.group_send)(
-        f"conversation_{message.conversation_id}", payload
-    )
+    try:
+        channel_layer = get_channel_layer()
+        if channel_layer is None:
+            logger.warning("Message %s persisted but no channel layer is configured", message.pk)
+            return
+        from apps.messaging.serializers import MessageSerializer
+        payload = {
+            "type": "chat.message",
+            "message": json.loads(json.dumps(MessageSerializer(message).data, cls=JSONEncoder)),
+        }
+        async_to_sync(channel_layer.group_send)(
+            f"conversation_{message.conversation_id}", payload
+        )
+    except Exception:
+        # Message persistence and billing have already committed. A transient
+        # Redis/channel-layer failure must not turn a successful send into an
+        # apparent API failure that encourages a duplicate client retry.
+        logger.exception("Message %s persisted but realtime broadcast failed", message.pk)
 
 
 def mark_read(user, conversation) -> int:
@@ -180,3 +239,12 @@ def conversation_list(user):
         .order_by("-conversation__last_message_at")
     )
     return memberships
+
+
+def can_view_read_receipts(user) -> bool:
+    """Whether this viewer's plan includes message read receipts."""
+    from apps.subscriptions.models import EntitlementKey
+    from apps.subscriptions.services import user_has_entitlement
+
+    has_access, _ = user_has_entitlement(user, EntitlementKey.READ_RECEIPTS.value)
+    return has_access

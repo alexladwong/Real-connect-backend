@@ -17,15 +17,24 @@ class PlanEntitlementSerializer(serializers.ModelSerializer):
 class MembershipPlanSerializer(serializers.ModelSerializer):
     entitlements = PlanEntitlementSerializer(many=True, read_only=True)
     price_ugx = serializers.SerializerMethodField()
+    coin_allowance = serializers.SerializerMethodField()
+    coin_grant_cycle = serializers.SerializerMethodField()
 
     class Meta:
         model = MembershipPlan
         fields = ("id", "tier", "name", "description", "price_cents", "currency",
-                  "price_ugx", "billing_cycle", "entitlements", "sort_order")
+                  "price_ugx", "billing_cycle", "coin_allowance", "coin_grant_cycle",
+                  "entitlements", "sort_order")
         read_only_fields = fields
 
     def get_price_ugx(self, obj) -> int:
         return plan_price_ugx(obj)
+
+    def get_coin_allowance(self, obj) -> int:
+        return {"free": 100, "premium": 400, "elite": 900}.get(obj.tier, 0)
+
+    def get_coin_grant_cycle(self, obj) -> str:
+        return "registration" if obj.tier == "free" else "monthly"
 
 
 class SubscriptionSerializer(serializers.ModelSerializer):

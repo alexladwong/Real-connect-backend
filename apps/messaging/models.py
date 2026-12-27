@@ -61,12 +61,20 @@ class Message(TimeStampedModel):
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="messages_sent"
     )
     body = models.TextField(max_length=4000, blank=True)
+    idempotency_key = models.CharField(max_length=100, null=True, blank=True)
     status = models.CharField(max_length=20, choices=MessageStatus.choices, default=MessageStatus.SENT)
     edited_at = models.DateTimeField(null=True, blank=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [models.Index(fields=["conversation", "-created_at"])]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["conversation", "sender", "idempotency_key"],
+                condition=models.Q(idempotency_key__isnull=False),
+                name="unique_message_idempotency",
+            ),
+        ]
 
 
 class MessageAttachment(TimeStampedModel):

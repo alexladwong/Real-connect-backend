@@ -88,12 +88,18 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
         await self.accept()
 
     async def disconnect(self, code):
+        # A dropped signaling socket does not end the call: clients heartbeat
+        # every 20s and the sweeper reaps calls whose lease expires, so brief
+        # network interruptions and reloads don't destroy healthy calls.
         if hasattr(self, "group"):
             await self.channel_layer.group_discard(self.group, self.channel_name)
 
     async def receive_json(self, content, **kwargs):
         if _rate_limited(f"call:{self.user.pk}"):
             await self.send_json({"type": "error", "code": "rate_limited"})
+            return
+        if content.get("type") == "call.heartbeat":
+            await self._touch_call()
             return
         action = content.get("type")
         allowed = {"call.offer", "call.answer", "call.ice", "call.hangup", "call.reject"}
@@ -128,6 +134,17 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
                 services.reject_call(self.user, call)
 
         await _apply()
+
+    @database_sync_to_async
+    def _touch_call(self):
+        from apps.calls.services import bill_call_usage
+
+        call = CallSession.objects.filter(
+            Q(pk=self.call_id) & (Q(caller=self.user) | Q(callee=self.user)),
+            status__in=["initiated", "ringing", "active"],
+        ).first()
+        if call:
+            bill_call_usage(call)
 
     @database_sync_to_async
     def _check_participant(self) -> bool:

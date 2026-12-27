@@ -1,6 +1,7 @@
 """Payment services: checkout, webhooks, refunds."""
 import logging
 import uuid
+from datetime import datetime, timezone as dt_timezone
 
 from django.conf import settings
 from django.db import transaction
@@ -374,20 +375,51 @@ def _on_invoice_failed(invoice: dict):
 
 
 def _on_invoice_paid(invoice: dict):
-    # Record successful recurring payment
+    # Record successful recurring payment.
     amount = invoice.get("amount_paid", 0)
     currency = (invoice.get("currency") or "usd").upper()
     sub_id = invoice.get("subscription") or ""
-    from apps.subscriptions.models import Subscription
-    sub = Subscription.objects.filter(provider_subscription_id=sub_id).first()
-    if sub:
-        Payment.objects.create(
-            user=sub.user, subscription=sub, provider="stripe",
-            provider_payment_id=invoice.get("payment_intent") or invoice.get("id", ""),
-            amount_cents=amount, currency=currency,
-            status=PaymentStatus.SUCCEEDED, paid_at=timezone.now(),
-            description="Subscription renewal",
-        )
+    sub = Subscription.objects.select_related("plan", "user").filter(provider_subscription_id=sub_id).first()
+    if not sub:
+        return
+    Payment.objects.create(
+        user=sub.user, subscription=sub, provider="stripe",
+        provider_payment_id=invoice.get("payment_intent") or invoice.get("id", ""),
+        amount_cents=amount, currency=currency,
+        status=PaymentStatus.SUCCEEDED, paid_at=timezone.now(),
+        description="Subscription renewal",
+    )
+
+    # Initial checkout activation already grants the first allowance. Only
+    # subscription-cycle invoices represent a new monthly coin period.
+    if invoice.get("billing_reason") != "subscription_cycle":
+        return
+
+    period_start_ts = invoice.get("period_start")
+    period_end_ts = invoice.get("period_end")
+    if not period_start_ts:
+        for line in (invoice.get("lines") or {}).get("data", []):
+            period = line.get("period") or {}
+            if period.get("start"):
+                period_start_ts = period["start"]
+                period_end_ts = period_end_ts or period.get("end")
+                break
+    if not period_start_ts:
+        logger.warning("Subscription renewal invoice %s has no period start; coin allowance deferred", invoice.get("id"))
+        return
+
+    activate_subscription(
+        user=sub.user,
+        plan=sub.plan,
+        provider=sub.provider or "stripe",
+        provider_subscription_id=sub.provider_subscription_id,
+        provider_customer_id=sub.provider_customer_id,
+        period_start=datetime.fromtimestamp(period_start_ts, tz=dt_timezone.utc),
+        period_end=(
+            datetime.fromtimestamp(period_end_ts, tz=dt_timezone.utc)
+            if period_end_ts else None
+        ),
+    )
 
 
 def _on_charge_refunded(charge: dict):

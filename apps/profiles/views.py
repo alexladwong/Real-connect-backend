@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from apps.common.pagination import api_response
 from apps.common.permissions import IsActiveAccount
 from apps.discovery import selectors
-from apps.profiles import services
+from apps.profiles import services, boosts
 from apps.profiles.models import (
     PhotoModerationStatus,
     Profile,
@@ -187,7 +187,24 @@ class PreferencesView(ApiView):
     )
     def patch(self, request):
         pref = self._pref(request)
-        serializer = ProfilePreferenceSerializer(pref, data=request.data, partial=True)
+        serializer = ProfilePreferenceSerializer(
+            pref, data=request.data, partial=True, context={"request": request},
+        )
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return api_response({"preferences": ProfilePreferenceSerializer(pref).data})
+
+
+class ProfileBoostView(ApiView):
+    """Elite member profile boost status and activation."""
+
+    permission_classes = [IsActiveAccount]
+
+    @extend_schema(responses=ok(name="ProfileBoostStatusResponse"))
+    def get(self, request):
+        return api_response({"boost": boosts.profile_boost_status(request.user)})
+
+    @extend_schema(responses=ok(name="ProfileBoostActivationResponse"))
+    def post(self, request):
+        boosts.activate_profile_boost(request.user)
+        return api_response({"boost": boosts.profile_boost_status(request.user)})

@@ -68,6 +68,36 @@ class ProfilePreferenceSerializer(serializers.ModelSerializer):
         age_max = attrs.get("age_max")
         if age_min is not None and age_max is not None and age_min > age_max:
             raise serializers.ValidationError({"age_max": "Must be greater than or equal to age_min."})
+
+        max_distance = attrs.get("max_distance_km")
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if max_distance is not None and user and getattr(user, "is_authenticated", False):
+            from apps.subscriptions.services import discovery_distance_limit_km
+
+            maximum = discovery_distance_limit_km(user)
+            if maximum is not None and max_distance > maximum:
+                raise serializers.ValidationError({
+                    "max_distance_km": f"Your current plan allows a maximum discovery distance of {maximum} km."
+                })
+
+        # Travel Mode is an Elite feature. Enforce this on the preferences
+        # endpoint as well as the dedicated TravelMode API so clients cannot
+        # enable it by PATCHing this secondary field directly.
+        if attrs.get("travel_mode_enabled") is True:
+            request = self.context.get("request")
+            user = getattr(request, "user", None)
+            if user and getattr(user, "is_authenticated", False):
+                from apps.subscriptions.models import EntitlementKey
+                from apps.subscriptions.services import user_has_entitlement
+
+                has_access, _ = user_has_entitlement(
+                    user, EntitlementKey.TRAVEL_DISCOVERY.value,
+                )
+                if not has_access:
+                    raise serializers.ValidationError({
+                        "travel_mode_enabled": "Travel Mode requires an active Elite subscription."
+                    })
         return attrs
 
 

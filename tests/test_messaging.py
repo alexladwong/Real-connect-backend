@@ -33,6 +33,12 @@ def matched_pair():
     a = make_user("ma@example.com")
     b = make_user("mb@example.com")
     _create_match(a, b)
+    from apps.wallet import services as wallet_services
+    for user in (a, b):
+        wallet_services.credit(
+            user=user, amount=500, tx_type="promotional",
+            idempotency_key=f"test-welcome:{user.pk}", description="test wallet balance",
+        )
     return a, b
 
 
@@ -89,11 +95,24 @@ def test_conversation_create_and_message():
     resp2 = client_b.post("/api/v1/conversations/create/", {"user_id": str(a.id)}, format="json")
     assert resp2.json()["data"]["conversation"]["id"] == conv_id
 
+    headers = {"HTTP_IDEMPOTENCY_KEY": "message-test-hello-001"}
     resp = client_a.post(f"/api/v1/conversations/{conv_id}/messages/send/", {
         "body": "Hello!",
-    }, format="json")
+    }, format="json", **headers)
     assert resp.status_code == 201, resp.content
-    assert Message.objects.filter(body="Hello!").exists()
+    message_id = resp.json()["data"]["message"]["id"]
+    assert Message.objects.filter(body="Hello!").count() == 1
+
+    # A network retry with the same idempotency key returns the original message
+    # and does not charge a second point.
+    balance_after_first_send = __import__("apps.wallet.services", fromlist=["balance_for"]).balance_for(a)
+    retry = client_a.post(f"/api/v1/conversations/{conv_id}/messages/send/", {
+        "body": "Hello!",
+    }, format="json", **headers)
+    assert retry.status_code == 201, retry.content
+    assert retry.json()["data"]["message"]["id"] == message_id
+    assert Message.objects.filter(body="Hello!").count() == 1
+    assert __import__("apps.wallet.services", fromlist=["balance_for"]).balance_for(a) == balance_after_first_send
     assert MessageReceipt.objects.filter(user=b).exists()
 
     # list messages as b
@@ -101,6 +120,26 @@ def test_conversation_create_and_message():
     assert resp.status_code == 200
     msgs = resp.json()["data"]["messages"]
     assert msgs[0]["body"] == "Hello!"
+
+
+
+def test_broadcast_failure_does_not_turn_saved_message_into_send_failure():
+    from unittest.mock import patch
+
+    from apps.messaging.services import broadcast_message
+
+    a, b = matched_pair()
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+    message = Message.objects.create(conversation=conv, sender=a, body="Persisted first")
+
+    with patch("apps.messaging.services.get_channel_layer", side_effect=RuntimeError("Redis unavailable")):
+        # The message is already persisted; a transient channel-layer failure
+        # must be logged rather than propagated as a failed send.
+        broadcast_message(message)
+
+    assert Message.objects.filter(pk=message.pk, body="Persisted first").exists()
 
 
 def test_non_member_cannot_read_messages():
@@ -238,3 +277,103 @@ async def test_websocket_rejects_non_member():
     )
     connected, code = await communicator.connect()
     assert not connected
+
+
+async def _ws_connect(user, conv_id):
+    """Open an authenticated conversation socket for ``user``."""
+    from asgiref.sync import sync_to_async
+    from config.asgi import application
+    from django.test import Client
+
+    @sync_to_async
+    def _session():
+        client = Client()
+        client.force_login(user)
+        session = client.session
+        session.save()
+        return session.session_key
+
+    session_key = await _session()
+    communicator = WebsocketCommunicator(
+        application, f"/ws/conversations/{conv_id}/",
+        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost")],
+    )
+    connected, _ = await communicator.connect()
+    assert connected
+    return communicator
+
+
+@override_settings(CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}})
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_websocket_typing_broadcasts_to_peer_without_persistence():
+    from asgiref.sync import sync_to_async
+    from apps.wallet.models import WalletTransaction
+
+    a, b = await sync_to_async(matched_pair)()
+
+    @sync_to_async
+    def _setup():
+        conv = Conversation.objects.create(type="direct")
+        ConversationMember.objects.create(conversation=conv, user=a)
+        ConversationMember.objects.create(conversation=conv, user=b)
+        return conv.id, WalletTransaction.objects.count()
+
+    conv_id, txn_count = await _setup()
+
+    ca = await _ws_connect(a, conv_id)
+    cb = await _ws_connect(b, conv_id)
+
+    await ca.send_json_to({"type": "chat.typing", "is_typing": True})
+    event = await cb.receive_json_from(timeout=10)
+    assert event["type"] == "chat.typing"
+    assert event["user_id"] == str(a.id)
+    assert event["is_typing"] is True
+
+    await ca.send_json_to({"type": "chat.typing", "is_typing": False})
+    event = await cb.receive_json_from(timeout=10)
+    assert event["type"] == "chat.typing"
+    assert event["is_typing"] is False
+
+    @sync_to_async
+    def _counts():
+        return Message.objects.filter(conversation_id=conv_id).count(), WalletTransaction.objects.count()
+
+    msg_count, after_txns = await _counts()
+    assert msg_count == 0
+    assert after_txns == txn_count  # typing never creates ledger entries
+
+    await ca.disconnect()
+    await cb.disconnect()
+
+
+@override_settings(CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}})
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_websocket_typing_disconnect_sends_stop():
+    from asgiref.sync import sync_to_async
+
+    a, b = await sync_to_async(matched_pair)()
+
+    @sync_to_async
+    def _setup():
+        conv = Conversation.objects.create(type="direct")
+        ConversationMember.objects.create(conversation=conv, user=a)
+        ConversationMember.objects.create(conversation=conv, user=b)
+        return conv.id
+
+    conv_id = await _setup()
+
+    ca = await _ws_connect(a, conv_id)
+    cb = await _ws_connect(b, conv_id)
+
+    await ca.send_json_to({"type": "chat.typing", "is_typing": True})
+    await cb.receive_json_from(timeout=10)  # typing start
+
+    await ca.disconnect()
+    event = await cb.receive_json_from(timeout=10)
+    assert event["type"] == "chat.typing"
+    assert event["user_id"] == str(a.id)
+    assert event["is_typing"] is False
+
+    await cb.disconnect()

@@ -29,12 +29,22 @@ class EntitlementView(ApiView):
     permission_classes = [IsActiveAccount]
 
     def get(self, request):
+        from apps.subscriptions.services import user_tier
+        from apps.wallet.models import ActionCost
         from apps.wallet.services import balance_for
 
+        audio_cost = ActionCost.objects.filter(key="audio_call_minute", is_active=True).values_list(
+            "cost_points", flat=True
+        ).first()
+        if audio_cost is None:
+            audio_cost = 10
         return api_response({
-            "can_call": services.has_call_entitlement(request.user),
+            "can_call": services.has_call_entitlement(request.user, "audio"),
+            "can_video": services.has_call_entitlement(request.user, "video"),
+            "is_premium": user_tier(request.user) in {"premium", "elite"},
             "ice_servers": services.ice_servers(),
             "call_min_coins": services.call_min_coins(),
+            "audio_points_per_minute": audio_cost,
             "wallet_balance": balance_for(request.user),
         })
 
@@ -57,7 +67,8 @@ class CallCreateView(ApiView):
         callee_id = request.data.get("callee_id") or request.data.get("user_id")
         if not callee_id:
             raise ValidationError({"callee_id": "Required."})
-        call = services.start_call(request.user, str(callee_id))
+        call_type = str(request.data.get("call_type", "audio")).lower()
+        call = services.start_call(request.user, str(callee_id), call_type=call_type)
         return api_response(
             {"call": CallSessionSerializer(call, context={"request": request}).data,
              "ice_servers": services.ice_servers()},

@@ -7,9 +7,11 @@ from apps.common.permissions import IsActiveAccount
 from apps.discovery import selectors, scoring
 from apps.matchmaking import services as matchmaking_services
 from apps.matchmaking.models import RecommendationEvent
+from apps.profiles.models import ProfileBoost
 from apps.profiles.serializers import PublicProfileSerializer
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers
+from rest_framework.exceptions import ValidationError
 
 from apps.common.schema import ok
 from apps.common.api_view import ApiView
@@ -51,6 +53,7 @@ class DiscoveryFeedView(ApiView):
                         {
                             "user_id": serializers.UUIDField(),
                             "is_paid_member": serializers.BooleanField(),
+                            "is_boosted": serializers.BooleanField(),
                             "profile": PublicProfileSerializer(allow_null=True),
                             "compatibility": inline_serializer(
                                 "Compatibility",
@@ -74,7 +77,24 @@ class DiscoveryFeedView(ApiView):
         radius = request.query_params.get("radius_km")
 
         if mode == "nearby":
-            radius_km = int(radius) if radius else None
+            from apps.location.models import LocationPreference
+            from apps.subscriptions.services import discovery_distance_limit_km
+
+            if radius:
+                try:
+                    radius_km = int(radius)
+                except (TypeError, ValueError):
+                    raise ValidationError({"radius_km": "Enter a whole number of kilometres."})
+                if radius_km < 1:
+                    raise ValidationError({"radius_km": "Radius must be at least 1 km."})
+            else:
+                preference = LocationPreference.objects.filter(user=request.user).first()
+                radius_km = preference.discovery_radius_km if preference else 100
+
+            maximum_radius = discovery_distance_limit_km(request.user)
+            if maximum_radius is not None:
+                radius_km = min(radius_km, maximum_radius)
+
             ordered_users = selectors.nearby_candidates(request.user, radius_km)
             if ordered_users is None:
                 mode = "global"
@@ -92,7 +112,7 @@ class DiscoveryFeedView(ApiView):
                     ),
                     request.user, request.query_params,
                 )
-                ordered_users = sorted(qs, key=lambda u: order[u.id])[:50]
+                ordered_users = sorted(qs, key=lambda u: order[u.id])[:100]
         else:
             candidates = selectors.apply_filters(
                 selectors.base_candidate_queryset(request.user),
@@ -102,6 +122,13 @@ class DiscoveryFeedView(ApiView):
 
         matched_ids = matchmaking_services.matched_user_ids_for(request.user)
         paid_ids = _paid_member_ids([u.id for u in ordered_users])
+        boosted_ids = set(
+            ProfileBoost.objects.filter(
+                user_id__in=[u.id for u in ordered_users], expires_at__gt=timezone.now()
+            ).values_list("user_id", flat=True)
+        )
+        # Let active boosts enter the scoring window without bypassing filters.
+        ordered_users = sorted(ordered_users, key=lambda user: user.id not in boosted_ids)
         scored = []
         for user in ordered_users[:50]:
             score, factors = scoring.score_pair(request.user, user)
@@ -114,6 +141,7 @@ class DiscoveryFeedView(ApiView):
             scored.append({
                 "user_id": str(user.id),
                 "is_paid_member": user.id in paid_ids,
+                "is_boosted": user.id in boosted_ids,
                 "profile": PublicProfileSerializer(
                     profile,
                     # Discovery excludes already-swiped users, so liked_by_viewer
@@ -122,6 +150,6 @@ class DiscoveryFeedView(ApiView):
                 ).data if profile else None,
                 "compatibility": {"score": score, "factors": factors},
             })
-        # Paid members surface first; within each tier, highest compatibility wins.
-        scored.sort(key=lambda r: (not r["is_paid_member"], -r["compatibility"]["score"]))
+        # Active boosts surface first, then paid membership; compatibility remains the final rank.
+        scored.sort(key=lambda r: (not r["is_boosted"], not r["is_paid_member"], -r["compatibility"]["score"]))
         return api_response({"results": scored, "count": len(scored), "mode": mode})

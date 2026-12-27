@@ -33,34 +33,21 @@ def authed(email):
 
 # --- welcome points ---
 
-def test_profile_completion_grants_50_coins_once():
+def test_registration_reward_is_500_and_profile_saves_do_not_grant():
     from apps.profiles.models import Profile
 
     user = make_user("w1@example.com")
     assert wallet_services.balance_for(user) == 0
 
-    profile = Profile.objects.create(user=user)
-    # Below threshold → no reward.
-    profile.completion_percent = 50
+    profile = Profile.objects.create(user=user, completion_percent=100)
     profile.save()
     assert wallet_services.balance_for(user) == 0
 
-    # At/above threshold → 50 coins, once.
-    profile.completion_percent = 90
-    profile.save()
-    assert wallet_services.balance_for(user) == 50
-    txs = WalletTransaction.objects.filter(user=user, tx_type="welcome_grant")
-    assert txs.count() == 1
-    assert txs.first().amount == 50
-
-    # Idempotent: further saves don't double-credit.
-    profile.headline = "Coffee lover"
-    profile.save()
-    assert WalletTransaction.objects.filter(user=user).count() == 1
-
-    # Direct service call is also idempotent.
-    assert wallet_services.award_profile_reward(user) is None
-    assert WalletTransaction.objects.filter(user=user).count() == 1
+    tx = wallet_services.award_registration_reward(user)
+    assert tx.amount == 500
+    assert wallet_services.balance_for(user) == 500
+    assert wallet_services.award_registration_reward(user) is None
+    assert WalletTransaction.objects.filter(user=user, tx_type="welcome_grant").count() == 1
 
 
 def test_wallet_balance_endpoint():
@@ -133,7 +120,10 @@ def test_packages_and_costs_listed():
 
     resp = client.get("/api/v1/wallet/costs/")
     assert resp.status_code == 200
-    assert any(c["key"] == "profile_boost" for c in resp.json()["data"]["results"])
+    keys = {c["key"]: c["cost_points"] for c in resp.json()["data"]["results"]}
+    assert keys["profile_boost"] == 50
+    assert keys["message_send"] == 1
+    assert keys["audio_call_minute"] == 10
 
 
 def test_purchase_requires_known_package():
@@ -175,9 +165,30 @@ def test_send_message_blocks_contact_info():
     assert ContactShareAttempt.objects.filter(user=a).exists()
     assert not conv.messages.filter(body__contains="0772").exists()
 
-    # Clean messages still send fine.
+    # Clean messages are chargeable for free members.
+    wallet_services.credit(
+        user=a, amount=1, tx_type="promotional",
+        idempotency_key="promo:contact-filter-message", description="test",
+    )
     msg = messaging_services.send_message(conversation=conv, sender=a, body="hello there")
     assert msg.pk is not None
+
+
+
+def test_free_message_requires_one_point_and_does_not_create_message_when_empty():
+    a, b = _matched()
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    with pytest.raises(Exception) as exc:
+        messaging_services.send_message(
+            conversation=conv, sender=a, body="Hello", idempotency_key="empty-wallet-msg",
+        )
+    assert "run out of points" in str(exc.value).lower()
+    assert conv.messages.count() == 0
+    assert wallet_services.balance_for(a) == 0
+
 
 
 # --- audio call entitlement ---
@@ -212,14 +223,15 @@ def test_call_allowed_for_paid_member():
 
     ent = client.get("/api/v1/calls/entitlement/")
     assert ent.json()["data"]["can_call"] is True
+    assert ent.json()["data"]["can_video"] is True
     assert ent.json()["data"]["ice_servers"]
 
 
-def test_call_allowed_with_50_coins_no_membership():
+def test_call_allowed_with_10_coins_no_membership():
     a, b = _matched()
     # Free member, no subscription — but enough coins.
     wallet_services.credit(
-        user=a, amount=50, tx_type="promotional",
+        user=a, amount=10, tx_type="promotional",
         idempotency_key="promo:call_a", description="test",
     )
     client = authed("call_a@example.com")
@@ -229,15 +241,57 @@ def test_call_allowed_with_50_coins_no_membership():
     ent = client.get("/api/v1/calls/entitlement/")
     data = ent.json()["data"]
     assert data["can_call"] is True
-    assert data["call_min_coins"] == 50
-    assert data["wallet_balance"] == 50
+    assert data["can_video"] is False
+    assert data["audio_points_per_minute"] == 10
+    assert data["call_min_coins"] == 10
+    assert data["wallet_balance"] == 10
+
+
+
+def test_free_audio_call_charges_started_minutes_and_ends_when_balance_is_exhausted():
+    from datetime import timedelta
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:metered-audio", description="test",
+    )
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    assert call.status == CallStatus.ACTIVE
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 0
+
+    call_services.bill_call_usage(call, now=call.answered_at + timedelta(seconds=61))
+    call.refresh_from_db()
+    assert call.status == CallStatus.ENDED
+    assert call.end_reason == "insufficient_points"
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 0
+
+
+def test_free_member_cannot_start_video_call_even_with_points():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=500, tx_type="promotional",
+        idempotency_key="promo:free-video-block", description="test",
+    )
+    client = authed("call_a@example.com")
+    resp = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": str(b.id), "call_type": "video"},
+        format="json",
+    )
+    assert resp.status_code == 403
 
 
 def test_call_blocked_below_coin_threshold():
     a, b = _matched()
     wallet_services.credit(
-        user=a, amount=49, tx_type="promotional",
-        idempotency_key="promo:call_a49", description="test",
+        user=a, amount=9, tx_type="promotional",
+        idempotency_key="promo:call_a9", description="test",
     )
     client = authed("call_a@example.com")
     resp = client.post("/api/v1/calls/start/", {"callee_id": str(b.id)}, format="json")
@@ -264,3 +318,632 @@ def test_call_reject_and_history():
     assert resp.status_code == 200
     results = resp.json()["data"]["results"]
     assert any(c["id"] == str(call.id) for c in results)
+
+
+
+def test_video_call_allowed_for_paid_member_and_type_is_persisted():
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    client = authed("call_a@example.com")
+    resp = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": str(b.id), "call_type": "video"},
+        format="json",
+    )
+    assert resp.status_code == 201, resp.content
+    payload = resp.json()["data"]["call"]
+    assert payload["call_type"] == "video"
+    assert payload["status"] == "ringing"
+
+
+def test_new_call_expires_abandoned_ringing_call_for_same_pair():
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallSession, CallStatus
+
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    first = call_services.start_call(a, str(b.id), call_type="video")
+    CallSession.objects.filter(pk=first.pk).update(
+        started_at=timezone.now() - timedelta(seconds=90)
+    )
+
+    second = call_services.start_call(a, str(b.id), call_type="audio")
+
+    first.refresh_from_db()
+    assert first.status == CallStatus.MISSED
+    assert first.end_reason == "no_answer"
+    assert second.status == CallStatus.RINGING
+    assert second.pk != first.pk
+
+
+def test_retrying_same_outgoing_call_reuses_ringing_session():
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    first = call_services.start_call(a, str(b.id), call_type="video")
+    retry = call_services.start_call(a, str(b.id), call_type="video")
+
+    assert retry.pk == first.pk
+    assert retry.status == CallStatus.RINGING
+
+
+def test_invalid_call_type_is_rejected():
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    client = authed("call_a@example.com")
+    resp = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": str(b.id), "call_type": "screen-share"},
+        format="json",
+    )
+    assert resp.status_code == 400
+
+
+
+def test_new_call_expires_active_session_without_recent_heartbeat():
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallSession, CallStatus
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    active = call_services.start_call(a, str(b.id), call_type="audio")
+    CallSession.objects.filter(pk=active.pk).update(
+        status=CallStatus.ACTIVE,
+        answered_at=timezone.now() - timedelta(minutes=4),
+        updated_at=timezone.now() - timedelta(minutes=4),
+    )
+
+    next_call = call_services.start_call(a, str(b.id), call_type="video")
+
+    active.refresh_from_db()
+    assert active.status == CallStatus.ENDED
+    assert active.end_reason == "signaling_timeout"
+    assert next_call.status == CallStatus.RINGING
+    assert next_call.pk != active.pk
+
+
+def test_incoming_call_creates_durable_in_app_notification(django_capture_on_commit_callbacks):
+    from apps.calls import services as call_services
+    from apps.notifications.models import Notification
+    from apps.subscriptions.models import MembershipPlan
+
+    caller, callee = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=caller, plan=premium, provider="stripe")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        call = call_services.start_call(caller, str(callee.id), call_type="video")
+
+    notification = Notification.objects.filter(
+        user=callee,
+        type="system",
+        data__call_id=str(call.pk),
+        data__event="invite",
+    ).first()
+    assert notification is not None
+    assert notification.title == "Incoming video call"
+    assert notification.data["kind"] == "call"
+
+
+# --- wallet balance edge cases ---
+
+def test_wallet_balance_without_existing_wallet():
+    from apps.wallet.models import Wallet
+
+    make_user("w8@example.com")
+    client = authed("w8@example.com")
+    resp = client.get("/api/v1/wallet/balance/")
+    assert resp.status_code == 200
+    assert resp.json()["data"]["balance"] == 0
+    # Read-only endpoint must not fabricate a wallet row.
+    assert not Wallet.objects.filter(user__email="w8@example.com").exists()
+
+
+def test_wallet_balance_survives_missing_config():
+    from apps.wallet.models import ActionCost, WalletConfig
+
+    ActionCost.objects.update(is_active=False)
+    WalletConfig.objects.all().delete()
+    make_user("w9@example.com")
+    client = authed("w9@example.com")
+    resp = client.get("/api/v1/wallet/balance/")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["balance"] == 0
+    assert data["welcome_points"] == 500  # recreated singleton defaults
+
+
+# --- entitlement edge cases ---
+
+def test_entitlement_free_user_ice_fallback_and_fields():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:ent-ice", description="test",
+    )
+    client = authed("call_a@example.com")
+    resp = client.get("/api/v1/calls/entitlement/")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["can_call"] is True
+    assert data["can_video"] is False
+    assert data["is_premium"] is False
+    assert data["call_min_coins"] == 10
+    assert data["audio_points_per_minute"] == 10
+    assert data["wallet_balance"] == 10
+    assert data["ice_servers"] == [
+        {"urls": "stun:stun.l.google.com:19302"},
+        {"urls": "stun:stun1.l.google.com:19302"},
+    ]
+
+
+def test_entitlement_invalid_ice_env_falls_back(settings):
+    settings.WEBRTC_ICE_SERVERS = "{not valid json"
+    a, b = _matched()
+    from apps.subscriptions.models import MembershipPlan
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+    client = authed("call_a@example.com")
+    resp = client.get("/api/v1/calls/entitlement/")
+    assert resp.status_code == 200
+    assert resp.json()["data"]["ice_servers"][0]["urls"].startswith("stun:")
+
+
+def test_entitlement_missing_action_cost_fails_closed_for_free():
+    from apps.calls import services as call_services
+    from apps.wallet.models import ActionCost, WalletConfig
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=500, tx_type="promotional",
+        idempotency_key="promo:ent-no-cost", description="test",
+    )
+    ActionCost.objects.filter(key="audio_call_minute").update(is_active=False)
+
+    # Free member: no configured rate -> cannot call even with coins.
+    assert call_services.has_call_entitlement(a, "audio") is False
+    client = authed("call_a@example.com")
+    data = client.get("/api/v1/calls/entitlement/").json()["data"]
+    assert data["can_call"] is False
+    assert data["can_video"] is False
+    # call_min_coins falls back to WalletConfig.call_min_coins.
+    assert data["call_min_coins"] == WalletConfig.get().call_min_coins
+
+    # Premium member keeps the subscription entitlement regardless.
+    from apps.subscriptions.models import MembershipPlan
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+    assert call_services.has_call_entitlement(a, "audio") is True
+    assert call_services.has_call_entitlement(a, "video") is True
+
+
+# --- stale call sweeper ---
+
+def test_sweep_finalizes_stale_active_call_and_bills_once():
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallSession, CallStatus
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=30, tx_type="promotional",
+        idempotency_key="promo:sweep-audio", description="test",
+    )
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 20
+
+    # Simulate a dead signaling connection: heartbeat lease expired.
+    past = timezone.now() - timedelta(seconds=125)
+    CallSession.objects.filter(pk=call.pk).update(
+        answered_at=past, updated_at=timezone.now() - timedelta(seconds=200),
+    )
+
+    assert call_services.sweep_stale_calls() == 1
+    call.refresh_from_db()
+    assert call.status == CallStatus.ENDED
+    assert call.end_reason == "signaling_timeout"
+    assert call.billed_minutes == 3  # minutes 2 and 3 billed by the sweep
+    assert wallet_services.balance_for(a) == 0
+    assert WalletTransaction.objects.filter(
+        reference=str(call.pk), tx_type="spend",
+    ).count() == 3
+
+    # Second sweep is a no-op: billing is idempotent, call stays ended.
+    assert call_services.sweep_stale_calls() == 0
+    assert WalletTransaction.objects.filter(reference=str(call.pk)).count() == 3
+    call.refresh_from_db()
+    assert call.status == CallStatus.ENDED
+
+
+def test_sweep_marks_stale_ringing_missed_and_notifies_callee(django_capture_on_commit_callbacks):
+    from datetime import timedelta
+    from django.utils import timezone
+    from apps.calls import services as call_services
+    from apps.calls.models import CallSession, CallStatus
+    from apps.notifications.models import Notification
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    CallSession.objects.filter(pk=call.pk).update(
+        started_at=timezone.now() - timedelta(seconds=90),
+    )
+
+    with django_capture_on_commit_callbacks(execute=True):
+        assert call_services.sweep_stale_calls() == 1
+
+    call.refresh_from_db()
+    assert call.status == CallStatus.MISSED
+    assert call.end_reason == "no_answer"
+    assert Notification.objects.filter(
+        user=b, data__call_id=str(call.pk), data__event="missed",
+    ).exists()
+    # The caller must not receive a "you missed" notification.
+    assert not Notification.objects.filter(
+        user=a, data__call_id=str(call.pk), data__event="missed",
+    ).exists()
+
+
+# --- duplicate-call prevention ---
+
+def test_second_call_rejected_while_call_is_active():
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+    from apps.subscriptions.models import MembershipPlan
+    from rest_framework.exceptions import ValidationError
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    assert call.status == CallStatus.ACTIVE
+
+    with pytest.raises(ValidationError) as exc:
+        call_services.start_call(a, str(b.id), call_type="audio")
+    assert "already in progress" in str(exc.value)
+
+
+def test_reverse_direction_call_also_blocked():
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+    from apps.subscriptions.models import MembershipPlan
+    from rest_framework.exceptions import ValidationError
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+    sub_services.activate_subscription(user=b, plan=premium, provider="stripe")
+
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    assert call.status == CallStatus.ACTIVE
+
+    with pytest.raises(ValidationError):
+        call_services.start_call(b, str(a.id), call_type="audio")
+
+
+# --- realtime failure resilience ---
+
+def test_call_creation_survives_channel_layer_failure(django_capture_on_commit_callbacks, monkeypatch):
+    from apps.calls import services as call_services
+    from apps.notifications.models import Notification
+    from apps.subscriptions.models import MembershipPlan
+
+    def _boom():
+        raise RuntimeError("channel layer unavailable")
+
+    monkeypatch.setattr("channels.layers.get_channel_layer", _boom)
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        call = call_services.start_call(a, str(b.id), call_type="video")
+
+    assert call.status == "ringing"
+    # Durable notification still persisted despite realtime failure.
+    assert Notification.objects.filter(
+        user=b, data__call_id=str(call.pk), data__event="invite",
+    ).exists()
+
+
+# --- billing regression coverage ---
+
+def test_premium_member_message_is_not_charged():
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+    wallet_services.credit(
+        user=a, amount=100, tx_type="promotional",
+        idempotency_key="promo:premium-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    messaging_services.send_message(conversation=conv, sender=a, body="premium hi")
+
+    assert conv.messages.count() == 1
+    assert wallet_services.balance_for(a) == 100
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
+
+
+def test_duplicate_message_idempotency_key_charges_once():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:dup-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    m1 = messaging_services.send_message(
+        conversation=conv, sender=a, body="once", idempotency_key="dup-key-1",
+    )
+    m2 = messaging_services.send_message(
+        conversation=conv, sender=a, body="once", idempotency_key="dup-key-1",
+    )
+
+    assert m1.pk == m2.pk
+    assert conv.messages.count() == 1
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 1
+    assert wallet_services.balance_for(a) == 9
+
+
+def test_free_message_successful_send_charges_exactly_one_point_with_ledger():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=5, tx_type="promotional",
+        idempotency_key="promo:ledger-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    messaging_services.send_message(conversation=conv, sender=a, body="ledger check")
+
+    wallet = wallet_services.get_or_create_wallet(a)
+    ledger_sum = sum(t.amount for t in wallet.transactions.all())
+    assert wallet.balance == ledger_sum == 4
+    spend_tx = WalletTransaction.objects.get(user=a, tx_type="spend")
+    assert spend_tx.amount == -1
+    assert spend_tx.balance_after == 4
+    assert spend_tx.metadata_safe["message_id"]
+
+
+def test_call_billing_rounds_up_started_minutes():
+    from datetime import timedelta
+    from apps.calls import services as call_services
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=30, tx_type="promotional",
+        idempotency_key="promo:rounding", description="test",
+    )
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    answered_at = call.answered_at
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 20
+
+    # 30s elapsed -> still only the first started minute.
+    call_services.bill_call_usage(call, now=answered_at + timedelta(seconds=30))
+    call.refresh_from_db()
+    assert call.billed_minutes == 1
+    assert wallet_services.balance_for(a) == 20
+
+    # 61s -> second started minute billed.
+    call_services.bill_call_usage(call, now=answered_at + timedelta(seconds=61))
+    call.refresh_from_db()
+    assert call.billed_minutes == 2
+    assert wallet_services.balance_for(a) == 10
+
+    # 119s -> still two minutes (ceil rounding).
+    call_services.bill_call_usage(call, now=answered_at + timedelta(seconds=119))
+    call.refresh_from_db()
+    assert call.billed_minutes == 2
+    assert wallet_services.balance_for(a) == 10
+
+    # 121s -> third started minute.
+    call_services.bill_call_usage(call, now=answered_at + timedelta(seconds=121))
+    call.refresh_from_db()
+    assert call.billed_minutes == 3
+    assert wallet_services.balance_for(a) == 0
+
+
+def test_end_call_and_sweeper_cannot_double_bill():
+    from apps.calls import services as call_services
+
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=30, tx_type="promotional",
+        idempotency_key="promo:no-double", description="test",
+    )
+    call = call_services.start_call(a, str(b.id), call_type="audio")
+    call = call_services.answer_call(b, call)
+    call = call_services.end_call(a, call)
+
+    spend_count = WalletTransaction.objects.filter(
+        user=a, tx_type="spend", reference=str(call.pk),
+    ).count()
+    billed = call.billed_minutes
+    balance = wallet_services.balance_for(a)
+
+    call_services.sweep_stale_calls()
+    call.refresh_from_db()
+    assert call.billed_minutes == billed
+    assert wallet_services.balance_for(a) == balance
+    assert WalletTransaction.objects.filter(
+        user=a, tx_type="spend", reference=str(call.pk),
+    ).count() == spend_count
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_spends_cannot_overdraw_same_balance():
+    import threading
+
+    a = make_user("conc@example.com")
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:conc-seed", description="test",
+    )
+
+    results = []
+    barrier = threading.Barrier(2)
+
+    def worker(key):
+        barrier.wait()
+        try:
+            wallet_services.spend(
+                user=a, action_key="audio_call_minute",
+                reference="race", idempotency_key=key,
+            )
+            results.append("ok")
+        except wallet_services.InsufficientBalance:
+            results.append("insufficient")
+
+    threads = [threading.Thread(target=worker, args=(f"conc-race:{i}",)) for i in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+
+    assert sorted(results) == ["insufficient", "ok"]
+    assert wallet_services.balance_for(a) == 0
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 1
+
+
+def test_free_user_three_messages_deduct_exactly_three_points():
+    a, b = _matched()
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:three-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    for i in range(3):
+        messaging_services.send_message(
+            conversation=conv, sender=a, body=f"msg {i}",
+            idempotency_key=f"three-{i}",
+        )
+
+    assert conv.messages.count() == 3
+    assert wallet_services.balance_for(a) == 7
+    spends = WalletTransaction.objects.filter(user=a, tx_type="spend")
+    assert spends.count() == 3
+    assert sorted(t.amount for t in spends) == [-1, -1, -1]
+    assert {t.balance_after for t in spends} == {9, 8, 7}
+
+
+def test_elite_member_message_is_not_charged():
+    from apps.subscriptions.models import MembershipPlan
+
+    a, b = _matched()
+    elite = MembershipPlan.objects.get(tier="elite")
+    sub_services.activate_subscription(user=a, plan=elite, provider="stripe")
+    wallet_services.credit(
+        user=a, amount=50, tx_type="promotional",
+        idempotency_key="promo:elite-msg", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    messaging_services.send_message(conversation=conv, sender=a, body="elite hi")
+
+    assert conv.messages.count() == 1
+    assert wallet_services.balance_for(a) == 50
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
+
+
+def test_failed_message_rolls_back_debit():
+    """If billing fails inside the atomic block, no message and no debit remain."""
+    a, b = _matched()
+    # Zero balance: spend raises InsufficientBalance after Message.objects.create
+    # inside the same transaction — both must roll back.
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    from rest_framework.exceptions import ValidationError
+    with pytest.raises(ValidationError):
+        messaging_services.send_message(conversation=conv, sender=a, body="no funds")
+
+    assert conv.messages.count() == 0
+    assert wallet_services.balance_for(a) == 0
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_message_sends_charge_each_accepted_message_once():
+    import threading
+
+    a = make_user("msgrace@example.com")
+    b = make_user("msgrace-b@example.com")
+    _create_match(a, b)
+    wallet_services.credit(
+        user=a, amount=10, tx_type="promotional",
+        idempotency_key="promo:msgrace", description="test",
+    )
+    conv = Conversation.objects.create(type="direct")
+    ConversationMember.objects.create(conversation=conv, user=a)
+    ConversationMember.objects.create(conversation=conv, user=b)
+
+    errors = []
+
+    def worker(i):
+        try:
+            messaging_services.send_message(
+                conversation=conv, sender=a, body=f"race {i}",
+                idempotency_key=f"msgrace-{i}",
+            )
+        except Exception as exc:  # noqa: BLE001 - record any failure
+            errors.append(exc.__cause__ or exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=120)
+
+    assert not errors
+    assert conv.messages.count() == 4
+    assert wallet_services.balance_for(a) == 6
+    assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 4

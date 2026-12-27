@@ -1,5 +1,6 @@
 """Matchmaking business logic: likes, passes, matches."""
 import logging
+from datetime import datetime, time
 
 from django.db import transaction
 from django.utils import timezone
@@ -14,6 +15,33 @@ logger = logging.getLogger(__name__)
 
 class MatchmakingError(ValidationError):
     pass
+
+
+def _daily_like_limit(user) -> int | None:
+    """Return a configured paid-plan daily-like cap; None preserves Free behaviour."""
+    from apps.subscriptions.models import EntitlementKey
+    from apps.subscriptions.services import user_has_entitlement
+
+    has_entitlement, value = user_has_entitlement(
+        user, EntitlementKey.EXTRA_LIKES.value,
+    )
+    if not has_entitlement:
+        return None
+    if not isinstance(value, dict) or "daily_likes" not in value:
+        raise MatchmakingError({
+            "code": "entitlement_configuration_error",
+            "detail": "Your like allowance is temporarily unavailable.",
+        })
+    try:
+        limit = int(value["daily_likes"])
+    except (TypeError, ValueError):
+        limit = 0
+    if limit < 1:
+        raise MatchmakingError({
+            "code": "entitlement_configuration_error",
+            "detail": "Your like allowance is temporarily unavailable.",
+        })
+    return limit
 
 
 def _validate_target(user, target_id) -> User:
@@ -39,11 +67,38 @@ def swipe(user, target_id: str, action: str) -> dict:
         raise MatchmakingError({"action": "Invalid action."})
     target = _validate_target(user, target_id)
 
+    # Serialize likes for this account so concurrent requests cannot both
+    # pass the daily quota check and exceed the configured allowance.
+    User.objects.select_for_update().only("pk").get(pk=user.pk)
+
     existing = Swipe.objects.filter(from_user=user, to_user=target).first()
     if existing:
         if existing.action == action:
             return {"match": None, "swipe": existing, "duplicate": True}
-        # Switching pass→like is allowed; like→pass removes interest
+
+    if action == SwipeAction.LIKE:
+        daily_limit = _daily_like_limit(user)
+        if daily_limit is not None:
+            today_start = timezone.make_aware(
+                datetime.combine(timezone.localdate(), time.min),
+                timezone.get_current_timezone(),
+            )
+            likes_today = Swipe.objects.filter(
+                from_user=user,
+                action=SwipeAction.LIKE,
+                updated_at__gte=today_start,
+            ).count()
+            if likes_today >= daily_limit:
+                raise MatchmakingError({
+                    "code": "daily_like_limit_reached",
+                    "detail": (
+                        f"You have used your {daily_limit} daily likes. "
+                        "Your allowance resets at midnight."
+                    ),
+                })
+
+    if existing:
+        # Switching pass→like is allowed; like→pass removes interest.
         existing.action = action
         existing.save(update_fields=["action", "updated_at"])
     else:

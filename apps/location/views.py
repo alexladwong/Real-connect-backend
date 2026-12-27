@@ -176,7 +176,9 @@ class LocationPreferenceView(ApiView):
     )
     def patch(self, request):
         pref = services.get_or_create_preference(request.user)
-        serializer = LocationPreferenceSerializer(pref, data=request.data, partial=True)
+        serializer = LocationPreferenceSerializer(
+            pref, data=request.data, partial=True, context={"request": request},
+        )
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return api_response({"preferences": LocationPreferenceSerializer(pref).data})

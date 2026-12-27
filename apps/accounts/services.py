@@ -27,6 +27,23 @@ PASSWORD_RESET_TTL = timedelta(hours=1)
 MFA_PENDING_TTL_SECONDS = 300
 
 
+def totp_qr_data_uri(provisioning_uri: str) -> str:
+    """Render an otpauth provisioning URI as an inline SVG QR data URI."""
+    import io
+    from urllib.parse import quote
+
+    import qrcode
+    import qrcode.image.svg
+
+    qr = qrcode.QRCode(box_size=8, border=2)
+    qr.add_data(provisioning_uri)
+    qr.make(fit=True)
+    img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
+    buf = io.BytesIO()
+    img.save(buf)
+    return "data:image/svg+xml;utf8," + quote(buf.getvalue().decode("utf-8"))
+
+
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -84,6 +101,9 @@ def register_user(*, email: str, password: str, display_name: str = "",
             date_of_birth=date_of_birth,
             is_adult_confirmed=bool(date_of_birth and _is_adult(date_of_birth)),
         )
+
+        from apps.wallet.services import award_registration_reward
+        award_registration_reward(user)
 
         for consent in consents or []:
             ConsentRecord.objects.create(
@@ -308,11 +328,14 @@ def login_or_register_google(*, credential: str, request) -> User:
 
     user = User.objects.filter(email=email).first()
     if user is None:
-        user = User.objects.create_user(
-            email=email,
-            password=None,
-            display_name=claims.get("name", "")[:80],
-        )
+        with transaction.atomic():
+            user = User.objects.create_user(
+                email=email,
+                password=None,
+                display_name=claims.get("name", "")[:80],
+            )
+            from apps.wallet.services import award_registration_reward
+            award_registration_reward(user)
     if not user.email_verified_at:
         user.email_verified_at = timezone.now()
     if (

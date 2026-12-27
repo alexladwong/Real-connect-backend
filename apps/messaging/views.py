@@ -147,19 +147,38 @@ class MessageCreateView(ApiView):
                 "size_bytes": upload.size,
             }
 
+        idempotency_key = str(
+            request.headers.get("Idempotency-Key") or data.get("idempotency_key") or ""
+        ).strip()
+        if not idempotency_key or len(idempotency_key) > 100:
+            raise ValidationError({
+                "idempotency_key": "A stable 1–100 character idempotency key is required."
+            })
         message = services.send_message(
             conversation=conv, sender=request.user,
             body=data.get("body", ""), attachment=attachment_kwargs,
+            idempotency_key=idempotency_key,
         )
         services.broadcast_message(message)
 
-        # Notify other members (skip if they're likely online — still queued)
-        from apps.notifications.services import notify_message
-        for member in conv.members.filter(is_active=True).exclude(user=request.user):
-            notify_message(member.user, request.user, conv.id, data.get("body", ""))
+        # Notifications are secondary to message persistence. Queue failures
+        # must not make a committed, billable message look unsent to the client.
+        try:
+            from apps.notifications.services import notify_message
+            for member in conv.members.filter(is_active=True).exclude(user=request.user):
+                notify_message(member.user, request.user, conv.id, data.get("body", ""))
+        except Exception:
+            logger.exception(
+                "Message %s was saved, but notification delivery could not be queued",
+                message.pk,
+            )
 
+        from apps.wallet import services as wallet_services
         return api_response(
-            {"message": MessageSerializer(message, context={"request": request}).data},
+            {
+                "message": MessageSerializer(message, context={"request": request}).data,
+                "wallet_balance": wallet_services.balance_for(request.user),
+            },
             status=status.HTTP_201_CREATED,
         )
 

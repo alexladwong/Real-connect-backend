@@ -1,10 +1,13 @@
 """Discovery and matchmaking tests."""
 import pytest
+from datetime import timedelta
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import AccountStatus, User
-from apps.matchmaking.models import Match, MatchStatus, Swipe
+from apps.matchmaking.models import Match, MatchStatus, Swipe, SwipeAction
+from apps.subscriptions.models import MembershipPlan, PlanEntitlement
+from apps.subscriptions.services import activate_subscription
 from apps.profiles.models import Profile, ProfileVisibility
 from apps.safety.models import Block
 
@@ -172,3 +175,44 @@ def test_unmatch_other_users_match_rejected():
     outsider = authed("xo@example.com")[0]
     resp = outsider.post(f"/api/v1/matches/{match_id}/unmatch/")
     assert resp.status_code == 400
+
+
+
+def test_premium_daily_like_limit_is_enforced_and_duplicate_is_idempotent():
+    client, me = authed("premium-likes@example.com")
+    plan = MembershipPlan.objects.get(tier="premium")
+    PlanEntitlement.objects.update_or_create(
+        plan=plan,
+        key="extra_likes",
+        defaults={"value": {"daily_likes": 1}},
+    )
+    now = timezone.now()
+    activate_subscription(
+        user=me,
+        plan=plan,
+        provider="test",
+        period_start=now,
+        period_end=now + timedelta(days=30),
+    )
+
+    first_target = make_user("first-like-target@example.com")
+    second_target = make_user("second-like-target@example.com")
+    first = client.post(
+        "/api/v1/likes/", {"user_id": str(first_target.id)}, format="json",
+    )
+    assert first.status_code == 201, first.content
+
+    # Repeating the same like is idempotent and must not consume another slot.
+    duplicate = client.post(
+        "/api/v1/likes/", {"user_id": str(first_target.id)}, format="json",
+    )
+    assert duplicate.status_code == 201, duplicate.content
+    assert duplicate.json()["data"]["duplicate"] is True
+
+    blocked = client.post(
+        "/api/v1/likes/", {"user_id": str(second_target.id)}, format="json",
+    )
+    assert blocked.status_code == 400, blocked.content
+    assert Swipe.objects.filter(
+        from_user=me, action=SwipeAction.LIKE,
+    ).count() == 1

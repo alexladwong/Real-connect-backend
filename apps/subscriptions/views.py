@@ -82,8 +82,9 @@ class EntitlementsView(ApiView):
     def get(self, request):
         from apps.subscriptions.models import EntitlementKey
         result = {}
+        resolved = services.resolve_entitlements(request.user)
         for key in EntitlementKey.values:
-            has, value = services.user_has_entitlement(request.user, key)
+            has, value = resolved.get(key, (False, None))
             result[key] = {
                 "enabled": has,
                 "label": EntitlementKey(key).label,
