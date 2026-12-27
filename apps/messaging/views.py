@@ -148,14 +148,17 @@ class MessageCreateView(ApiView):
                 "size_bytes": upload.size,
             }
 
+        idempotency_key = str(
+            request.headers.get("Idempotency-Key") or data.get("idempotency_key") or ""
+        ).strip()
+        if not idempotency_key or len(idempotency_key) > 100:
+            raise ValidationError({
+                "idempotency_key": "A stable 1–100 character idempotency key is required."
+            })
         message = services.send_message(
             conversation=conv, sender=request.user,
             body=data.get("body", ""), attachment=attachment_kwargs,
-            idempotency_key=(
-                request.headers.get("Idempotency-Key")
-                or data.get("idempotency_key")
-                or uuid.uuid4().hex
-            ),
+            idempotency_key=idempotency_key,
         )
         services.broadcast_message(message)
 
