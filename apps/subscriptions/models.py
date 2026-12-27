@@ -41,6 +41,7 @@ class EntitlementKey(models.TextChoices):
     INCOGNITO = "incognito", "Incognito browsing"
     PRIORITY_SUPPORT = "priority_support", "Priority support"
     AUDIO_CALLS = "audio_calls", "Audio calling"
+    VIDEO_CALLS = "video_calls", "Video calling"
 
 
 class PlanEntitlement(TimeStampedModel):
