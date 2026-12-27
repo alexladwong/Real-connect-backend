@@ -33,6 +33,7 @@ def seed_default_plans() -> None:
             (EntitlementKey.READ_RECEIPTS, {}),
             (EntitlementKey.INCOGNITO, {}),
             (EntitlementKey.AUDIO_CALLS, {}),
+            (EntitlementKey.VIDEO_CALLS, {}),
         ],
         "elite": [
             (EntitlementKey.ADVANCED_DISCOVERY, {"max_distance_km": None}),
@@ -44,6 +45,7 @@ def seed_default_plans() -> None:
             (EntitlementKey.INCOGNITO, {}),
             (EntitlementKey.PRIORITY_SUPPORT, {}),
             (EntitlementKey.AUDIO_CALLS, {}),
+            (EntitlementKey.VIDEO_CALLS, {}),
         ],
     }
     for tier, data in plans.items():
