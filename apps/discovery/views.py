@@ -7,6 +7,7 @@ from apps.common.permissions import IsActiveAccount
 from apps.discovery import selectors, scoring
 from apps.matchmaking import services as matchmaking_services
 from apps.matchmaking.models import RecommendationEvent
+from apps.profiles.models import ProfileBoost
 from apps.profiles.serializers import PublicProfileSerializer
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers
@@ -52,6 +53,7 @@ class DiscoveryFeedView(ApiView):
                         {
                             "user_id": serializers.UUIDField(),
                             "is_paid_member": serializers.BooleanField(),
+                            "is_boosted": serializers.BooleanField(),
                             "profile": PublicProfileSerializer(allow_null=True),
                             "compatibility": inline_serializer(
                                 "Compatibility",
@@ -120,6 +122,11 @@ class DiscoveryFeedView(ApiView):
 
         matched_ids = matchmaking_services.matched_user_ids_for(request.user)
         paid_ids = _paid_member_ids([u.id for u in ordered_users])
+        boosted_ids = set(
+            ProfileBoost.objects.filter(
+                user_id__in=[u.id for u in ordered_users], expires_at__gt=timezone.now()
+            ).values_list("user_id", flat=True)
+        )
         scored = []
         for user in ordered_users[:50]:
             score, factors = scoring.score_pair(request.user, user)
@@ -132,6 +139,7 @@ class DiscoveryFeedView(ApiView):
             scored.append({
                 "user_id": str(user.id),
                 "is_paid_member": user.id in paid_ids,
+                "is_boosted": user.id in boosted_ids,
                 "profile": PublicProfileSerializer(
                     profile,
                     # Discovery excludes already-swiped users, so liked_by_viewer
