@@ -38,9 +38,13 @@ def _boost_policy(user):
 
 def profile_boost_status(user):
     now = timezone.now()
-    cost_points = _boost_cost_points()
+    try:
+        cost_points = _boost_cost_points()
+    except ValidationError:
+        cost_points = None
     from apps.wallet.services import balance_for
     wallet_balance = balance_for(user)
+    can_afford = cost_points is not None and wallet_balance >= cost_points
     active = ProfileBoost.objects.filter(user=user, expires_at__gt=now).order_by('-expires_at').first()
     latest = ProfileBoost.objects.filter(user=user).order_by('-started_at').first()
     try:
@@ -65,10 +69,10 @@ def profile_boost_status(user):
         "started_at": active.started_at if active else None,
         "expires_at": active.expires_at if active else None,
         "cooldown_until": cooldown_until,
-        "can_activate": can_activate and wallet_balance >= cost_points,
+        "can_activate": can_activate and can_afford,
         "cost_points": cost_points,
         "wallet_balance": wallet_balance,
-        "can_afford": wallet_balance >= cost_points,
+        "can_afford": can_afford,
     }
 
 
