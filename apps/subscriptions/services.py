@@ -124,6 +124,28 @@ def entitlement_value(user, key: str, default=None):
     return value if has else default
 
 
+def discovery_distance_limit_km(user, *, free_default: int = 100) -> int | None:
+    """Return the maximum nearby-discovery radius allowed by the user's plan.
+
+    Free members retain the existing 100 km default. Paid plans can override
+    that cap through the ADVANCED_DISCOVERY entitlement value; None means
+    the plan has no distance ceiling (Elite).
+    """
+    value = entitlement_value(user, EntitlementKey.ADVANCED_DISCOVERY.value)
+    if value is None:
+        return free_default
+    if not isinstance(value, dict) or "max_distance_km" not in value:
+        return free_default
+    maximum = value["max_distance_km"]
+    if maximum is None:
+        return None
+    try:
+        maximum = int(maximum)
+    except (TypeError, ValueError):
+        return free_default
+    return max(1, maximum)
+
+
 @transaction.atomic
 def activate_subscription(*, user, plan: MembershipPlan, provider: str,
                           provider_subscription_id: str = "",
