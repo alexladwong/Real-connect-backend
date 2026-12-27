@@ -5,6 +5,7 @@ from apps.messaging.models import (
     Conversation,
     Message,
     MessageAttachment,
+    MessageStatus,
 )
 from apps.profiles.serializers import PublicProfileSerializer
 
@@ -65,6 +66,7 @@ class MessageAttachmentSerializer(serializers.ModelSerializer):
 
 class MessageSerializer(serializers.ModelSerializer):
     sender = serializers.SerializerMethodField()
+    status = serializers.SerializerMethodField()
     attachments = MessageAttachmentSerializer(many=True, read_only=True)
     reactions = serializers.SerializerMethodField()
 
@@ -72,6 +74,24 @@ class MessageSerializer(serializers.ModelSerializer):
         model = Message
         fields = ("id", "conversation", "sender", "body", "status", "attachments", "reactions", "edited_at", "created_at")
         read_only_fields = fields
+
+    def get_status(self, obj):
+        # Read receipts are a paid feature for the message sender. Keep the
+        # underlying receipt state for billing/audit, but do not expose READ
+        # to a sender whose plan does not include read receipts.
+        request = self.context.get("request")
+        viewer = getattr(request, "user", None)
+        if (
+            obj.status == MessageStatus.READ
+            and viewer
+            and getattr(viewer, "is_authenticated", False)
+            and viewer.pk == obj.sender_id
+        ):
+            from apps.messaging.services import can_view_read_receipts
+
+            if not can_view_read_receipts(viewer):
+                return MessageStatus.DELIVERED
+        return obj.status
 
     def get_sender(self, obj):
         data = PublicProfileSerializer(
