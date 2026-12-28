@@ -1,8 +1,10 @@
 """Access controls for paid AI features."""
+from rest_framework.permissions import BasePermission
+
 from apps.subscriptions.services import user_tier
 
 
-class HasPaidAIAccess:
+class HasPaidAIAccess(BasePermission):
     """Allow AI endpoints only to members with an active Premium or Elite plan.
 
     Free members can continue using ordinary dating features, but cannot call
