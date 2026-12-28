@@ -1,0 +1,78 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches: [ladsuseo]
+  push:
+    branches: [ladsuseo]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: realconnect
+          POSTGRES_USER: realconnect
+          POSTGRES_PASSWORD: realconnect
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U realconnect -d realconnect"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      DJANGO_SETTINGS_MODULE: config.settings.development
+      SECRET_KEY: ci-only-not-a-production-secret
+      DEBUG: "true"
+      ALLOWED_HOSTS: localhost,127.0.0.1
+      DATABASE_URL: postgres://realconnect:realconnect@127.0.0.1:5432/realconnect
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CORS_ALLOWED_ORIGINS: http://localhost:3000
+      CELERY_TASK_ALWAYS_EAGER: "true"
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      PROFILE_PHOTO_AUTO_APPROVE: "true"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements/dev.txt
+
+      - name: Run Django system checks
+        run: python manage.py check
+
+      - name: Run database migrations in CI database
+        run: python manage.py migrate --noinput
+
+      - name: Run backend test suite
+        run: pytest -q
