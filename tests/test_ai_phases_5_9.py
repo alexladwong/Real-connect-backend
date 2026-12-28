@@ -3,6 +3,7 @@
 Provider is always mocked; Places provider is monkeypatched where needed.
 """
 import json
+from datetime import timedelta
 
 import pytest
 from django.utils import timezone
@@ -18,6 +19,7 @@ from apps.audit.models import StaffRole, StaffRoleAssignment
 from apps.interests.models import Interest
 from apps.matchmaking.models import Match, MatchStatus
 from apps.profiles.models import Profile, ProfileLanguage, ProfilePreference, ProfileVisibility
+from apps.subscriptions.models import MembershipPlan, Subscription
 
 pytestmark = pytest.mark.django_db
 
@@ -30,6 +32,17 @@ def make_user(email, dob="1995-01-01", **kwargs):
         date_of_birth=dob, email_verified_at=timezone.now(), **kwargs,
     )
     Profile.objects.create(user=user, is_discoverable=True, visibility=ProfileVisibility.PUBLIC)
+    plan, _ = MembershipPlan.objects.get_or_create(
+        tier="premium", defaults={"name": "Premium", "price_cents": 999},
+    )
+    now = timezone.now()
+    Subscription.objects.create(
+        user=user,
+        plan=plan,
+        current_period_start=now,
+        current_period_end=now + timedelta(days=30),
+        provider="test",
+    )
     return user
 
 

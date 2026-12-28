@@ -1,5 +1,6 @@
 """AI matchmaker tests — provider is always mocked for determinism."""
 import json
+from datetime import timedelta
 
 import pytest
 from django.utils import timezone
@@ -16,6 +17,7 @@ from apps.ai.models import (
 from apps.interests.models import Interest
 from apps.profiles.models import Profile, ProfileLanguage, ProfileVisibility
 from apps.safety.models import Block
+from apps.subscriptions.models import MembershipPlan, Subscription
 
 pytestmark = pytest.mark.django_db
 
@@ -28,6 +30,17 @@ def make_user(email, dob="1995-01-01", **kwargs):
         date_of_birth=dob, email_verified_at=timezone.now(), **kwargs,
     )
     Profile.objects.create(user=user, is_discoverable=True, visibility=ProfileVisibility.PUBLIC)
+    plan, _ = MembershipPlan.objects.get_or_create(
+        tier="premium", defaults={"name": "Premium", "price_cents": 999},
+    )
+    now = timezone.now()
+    Subscription.objects.create(
+        user=user,
+        plan=plan,
+        current_period_start=now,
+        current_period_end=now + timedelta(days=30),
+        provider="test",
+    )
     return user
 
 
@@ -377,3 +390,50 @@ def test_conversation_isolation():
     convo_a = AIConversation.objects.create(user=a, feature="assistant")
     resp = client_b.get(f"/api/v1/ai/conversations/{convo_a.id}/")
     assert resp.status_code == 404
+
+
+def test_free_member_is_denied_ai_access():
+    """Free members cannot reach AI endpoints, even with a direct API request."""
+    user = make_user("free-ai@example.com")
+    Subscription.objects.filter(user=user).delete()
+
+    client = APIClient()
+    login_response = client.post(
+        "/api/v1/auth/login/",
+        {"email": "free-ai@example.com", "password": PASSWORD},
+        format="json",
+    )
+    assert login_response.status_code == 200, login_response.content
+
+    status_response = client.get("/api/v1/ai/status/")
+    assert status_response.status_code == 403, status_response.content
+
+    assistant_response = client.post(
+        "/api/v1/ai/assistant/",
+        {"content": "Help me find a meaningful connection."},
+        format="json",
+    )
+    assert assistant_response.status_code == 403, assistant_response.content
+
+
+def test_expired_paid_subscription_is_denied_ai_access():
+    """An expired paid plan does not retain AI access."""
+    user = make_user("expired-ai@example.com")
+    subscription = Subscription.objects.get(user=user)
+    subscription.current_period_end = timezone.now() - timedelta(seconds=1)
+    subscription.save(update_fields=["current_period_end"])
+
+    client = APIClient()
+    login_response = client.post(
+        "/api/v1/auth/login/",
+        {"email": "expired-ai@example.com", "password": PASSWORD},
+        format="json",
+    )
+    assert login_response.status_code == 200, login_response.content
+
+    response = client.post(
+        "/api/v1/ai/assistant/",
+        {"content": "Help me plan a date."},
+        format="json",
+    )
+    assert response.status_code == 403, response.content
