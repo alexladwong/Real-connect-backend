@@ -758,10 +758,11 @@ def test_premium_member_message_is_not_charged():
     ConversationMember.objects.create(conversation=conv, user=a)
     ConversationMember.objects.create(conversation=conv, user=b)
 
+    balance_before = wallet_services.balance_for(a)
     messaging_services.send_message(conversation=conv, sender=a, body="premium hi", idempotency_key="premium-message-1")
 
     assert conv.messages.count() == 1
-    assert wallet_services.balance_for(a) == 100
+    assert wallet_services.balance_for(a) == balance_before
     assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
 
 
@@ -949,10 +950,11 @@ def test_elite_member_message_is_not_charged():
     ConversationMember.objects.create(conversation=conv, user=a)
     ConversationMember.objects.create(conversation=conv, user=b)
 
+    balance_before = wallet_services.balance_for(a)
     messaging_services.send_message(conversation=conv, sender=a, body="elite hi", idempotency_key="elite-message-1")
 
     assert conv.messages.count() == 1
-    assert wallet_services.balance_for(a) == 50
+    assert wallet_services.balance_for(a) == balance_before
     assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
 
 
