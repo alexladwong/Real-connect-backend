@@ -82,10 +82,23 @@ def _disable_throttling(settings, monkeypatch):
         "ai": "10000/minute",
     }
     rf["DEFAULT_THROTTLE_CLASSES"] = []
-    # APIView captures default throttle classes when view classes are imported;
-    # changing REST_FRAMEWORK alone does not update those already-loaded views.
+    # APIView and concrete views capture throttle classes at import time.
+    # Load URL modules, then disable throttles on every APIView subclass so
+    # request tests are deterministic. Dedicated throttle tests can override
+    # the specific view class inside their own test.
+    from django.urls import get_resolver
     from rest_framework.views import APIView
-    monkeypatch.setattr(APIView, "throttle_classes", [])
+
+    list(get_resolver().url_patterns)
+    pending = [APIView]
+    seen = set()
+    while pending:
+        view_class = pending.pop()
+        if view_class in seen:
+            continue
+        seen.add(view_class)
+        monkeypatch.setattr(view_class, "throttle_classes", [], raising=False)
+        pending.extend(view_class.__subclasses__())
     # Staff MFA enforcement is covered by dedicated tests; keep it off here so
     # role-based admin tests can authenticate without a TOTP device.
     settings.REQUIRE_MFA_FOR_STAFF = False
