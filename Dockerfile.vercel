@@ -31,7 +31,7 @@ COPY . .
 # These are disposable build-only settings; real secrets and service URLs
 # must be supplied through the Vercel project's runtime environment.
 RUN SECRET_KEY="real-connect-static-build-only-key-not-for-runtime-000000000000000000" \
-    DATABASE_URL="postgis://build:build@127.0.0.1:5432/build" \
+    DATABASE_URL="postgres://build:build@127.0.0.1:5432/build" \
     REDIS_URL="redis://127.0.0.1:6379/0" \
     ALLOWED_HOSTS="localhost" \
     CORS_ALLOWED_ORIGINS="https://localhost" \
