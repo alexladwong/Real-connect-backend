@@ -33,7 +33,7 @@ def authed(email):
 
 # --- welcome points ---
 
-def test_registration_reward_is_500_and_profile_saves_do_not_grant():
+def test_registration_reward_is_100_and_profile_saves_do_not_grant():
     from apps.profiles.models import Profile
 
     user = make_user("w1@example.com")
@@ -44,10 +44,73 @@ def test_registration_reward_is_500_and_profile_saves_do_not_grant():
     assert wallet_services.balance_for(user) == 0
 
     tx = wallet_services.award_registration_reward(user)
-    assert tx.amount == 500
-    assert wallet_services.balance_for(user) == 500
+    assert tx.amount == 100
+    assert wallet_services.balance_for(user) == 100
     assert wallet_services.award_registration_reward(user) is None
     assert WalletTransaction.objects.filter(user=user, tx_type="welcome_grant").count() == 1
+
+
+@pytest.mark.parametrize(("tier", "allowance"), [("premium", 400), ("elite", 900)])
+def test_annual_membership_receives_monthly_coin_allowance(tier, allowance):
+    from datetime import timedelta
+
+    from dateutil.relativedelta import relativedelta
+    from django.utils import timezone
+
+    from apps.subscriptions.models import MembershipPlan
+    from apps.subscriptions.services import _grant_membership_coins, seed_default_plans
+
+    user = make_user(f"annual-{tier}@example.com")
+    seed_default_plans()
+    plan = MembershipPlan.objects.get(tier=tier)
+    plan.billing_cycle = "yearly"
+    plan.save(update_fields=["billing_cycle"])
+
+    start = timezone.now()
+    subscription = sub_services.activate_subscription(
+        user=user,
+        plan=plan,
+        provider="test",
+        provider_subscription_id=f"annual-{tier}",
+        period_start=start,
+        period_end=start + timedelta(days=365),
+    )
+    assert wallet_services.balance_for(user) == allowance
+
+    # The scheduled monthly grant can safely retry the activation month's grant.
+    _grant_membership_coins(subscription)
+    assert wallet_services.balance_for(user) == allowance
+
+    # Annual billing does not mean annual coin grants.
+    next_month = timezone.localdate() + relativedelta(months=1)
+    _grant_membership_coins(subscription, grant_month=next_month)
+    assert wallet_services.balance_for(user) == allowance * 2
+
+
+def test_premium_to_elite_upgrade_grants_only_monthly_difference():
+    from apps.subscriptions.models import MembershipPlan
+    from apps.subscriptions.services import seed_default_plans
+
+    user = make_user("monthly-upgrade@example.com")
+    seed_default_plans()
+    premium = MembershipPlan.objects.get(tier="premium")
+    elite = MembershipPlan.objects.get(tier="elite")
+
+    sub_services.activate_subscription(
+        user=user, plan=premium, provider="test",
+        provider_subscription_id="monthly-premium",
+    )
+    assert wallet_services.balance_for(user) == 400
+
+    upgraded = sub_services.activate_subscription(
+        user=user, plan=elite, provider="test",
+        provider_subscription_id="monthly-elite",
+    )
+    assert wallet_services.balance_for(user) == 900
+
+    from apps.subscriptions.services import _grant_membership_coins
+    _grant_membership_coins(upgraded)
+    assert wallet_services.balance_for(user) == 900
 
 
 def test_wallet_balance_endpoint():
@@ -473,7 +536,7 @@ def test_wallet_balance_survives_missing_config():
     assert resp.status_code == 200
     data = resp.json()["data"]
     assert data["balance"] == 0
-    assert data["welcome_points"] == 500  # recreated singleton defaults
+    assert data["welcome_points"] == 100  # current one-time registration reward
 
 
 # --- entitlement edge cases ---
