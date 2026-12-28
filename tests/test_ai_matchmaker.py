@@ -248,6 +248,13 @@ def test_compatibility_endpoint(monkeypatch):
 
 def test_compatibility_blocked_candidate_404(monkeypatch):
     client, me = authed()
+    from apps.subscriptions.models import MembershipPlan
+    from apps.subscriptions import services as subscription_services
+
+    premium = MembershipPlan.objects.get(tier="premium")
+    subscription_services.activate_subscription(
+        user=me, plan=premium, provider="stripe",
+    )
     other = make_user("nope@example.com")
     Block.objects.create(blocker=other, blocked=me)
     mock_provider(monkeypatch, [])
