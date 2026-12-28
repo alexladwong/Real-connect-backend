@@ -348,6 +348,11 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
         }
 
     qd = _to_querydict(merged, interest_ids)
+    # Filter JSON-array intentions against the already bounded candidate set in
+    # Python. This avoids backend-specific JSON containment behaviour while
+    # preserving "any requested intention" semantics on PostgreSQL/PostGIS.
+    requested_intentions = set(qd.getlist("intentions"))
+    qd.setlist("intentions", [])
     candidates = _ordered_candidates(user, merged.get("mode"))
     logger.info(
         "AI discovery candidate pipeline: base=%s intentions=%s interests=%s languages=%s",
@@ -361,6 +366,13 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
     )
     order = {u.id: i for i, u in enumerate(candidates)}
     filtered = sorted(qs, key=lambda u: order.get(u.id, 10**6))[:MAX_CANDIDATES_SCORED]
+    if requested_intentions:
+        filtered = [
+            candidate for candidate in filtered
+            if requested_intentions.intersection(
+                getattr(candidate.profile, "relationship_intentions", None) or []
+            )
+        ]
     logger.info("AI discovery candidate pipeline: after_filters=%s", len(filtered))
     filtered = _apply_keyword_filter(filtered, merged.get("keywords"))[:MAX_CANDIDATES_SCORED]
 
