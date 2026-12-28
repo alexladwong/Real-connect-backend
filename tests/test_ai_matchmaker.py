@@ -390,3 +390,50 @@ def test_conversation_isolation():
     convo_a = AIConversation.objects.create(user=a, feature="assistant")
     resp = client_b.get(f"/api/v1/ai/conversations/{convo_a.id}/")
     assert resp.status_code == 404
+
+
+def test_free_member_is_denied_ai_access():
+    """Free members cannot reach AI endpoints, even with a direct API request."""
+    user = make_user("free-ai@example.com")
+    Subscription.objects.filter(user=user).delete()
+
+    client = APIClient()
+    login_response = client.post(
+        "/api/v1/auth/login/",
+        {"email": "free-ai@example.com", "password": PASSWORD},
+        format="json",
+    )
+    assert login_response.status_code == 200, login_response.content
+
+    status_response = client.get("/api/v1/ai/status/")
+    assert status_response.status_code == 403, status_response.content
+
+    assistant_response = client.post(
+        "/api/v1/ai/assistant/",
+        {"content": "Help me find a meaningful connection."},
+        format="json",
+    )
+    assert assistant_response.status_code == 403, assistant_response.content
+
+
+def test_expired_paid_subscription_is_denied_ai_access():
+    """An expired paid plan does not retain AI access."""
+    user = make_user("expired-ai@example.com")
+    subscription = Subscription.objects.get(user=user)
+    subscription.current_period_end = timezone.now() - timedelta(seconds=1)
+    subscription.save(update_fields=["current_period_end"])
+
+    client = APIClient()
+    login_response = client.post(
+        "/api/v1/auth/login/",
+        {"email": "expired-ai@example.com", "password": PASSWORD},
+        format="json",
+    )
+    assert login_response.status_code == 200, login_response.content
+
+    response = client.post(
+        "/api/v1/ai/assistant/",
+        {"content": "Help me plan a date."},
+        format="json",
+    )
+    assert response.status_code == 403, response.content
