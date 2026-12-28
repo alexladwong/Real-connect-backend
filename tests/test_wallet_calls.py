@@ -947,3 +947,24 @@ def test_concurrent_message_sends_charge_each_accepted_message_once():
     assert conv.messages.count() == 4
     assert wallet_services.balance_for(a) == 6
     assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 4
+
+
+def test_call_start_rejects_malformed_target_uuid_with_validation_error():
+    """Bad client IDs must be a 400, never an uncaught UUID conversion 500."""
+    make_user("bad-call-target@example.com")
+    client = authed("bad-call-target@example.com")
+    response = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": "not-a-uuid", "call_type": "audio"},
+        format="json",
+    )
+    assert response.status_code == 400
+    assert "callee_id" in str(response.json()).lower()
+
+
+def test_call_start_requires_a_target():
+    make_user("missing-call-target@example.com")
+    client = authed("missing-call-target@example.com")
+    response = client.post("/api/v1/calls/start/", {}, format="json")
+    assert response.status_code == 400
+    assert "callee_id" in str(response.json()).lower()
