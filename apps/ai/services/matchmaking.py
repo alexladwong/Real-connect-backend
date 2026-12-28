@@ -135,20 +135,35 @@ def parse_discovery_query(user, text: str) -> tuple[dict, dict]:
     return parsed, meta
 
 
-def _resolve_interest_ids(names: list[str]) -> tuple[list[int], set[str]]:
-    """Map free-text interest names to Interest ids. Returns (ids, matched_names)."""
-    ids: list[int] = []
+def _resolve_interest_ids(names: list[str]) -> tuple[list, set[str]]:
+    """Resolve every equivalent exact interest record, avoiding arbitrary duplicates.
+
+    Interest names are unique case-sensitively, so legacy data can contain
+    values such as "Travel" and "travel". Returning only the first iexact
+    match can select a taxonomy row that is not attached to the candidate.
+    """
+    ids = []
     matched_names: set[str] = set()
+    active = Interest.objects.filter(is_active=True)
     for name in names:
-        interest = (
-            Interest.objects.filter(is_active=True)
-            .filter(Q(name__iexact=name) | Q(slug__iexact=name.lower().replace(" ", "-")) | Q(name__icontains=name))
-            .first()
+        normalized = name.strip()
+        if not normalized:
+            continue
+        exact_matches = list(
+            active.filter(
+                Q(name__iexact=normalized)
+                | Q(slug__iexact=normalized.lower().replace(" ", "-"))
+            ).order_by("name", "id")
         )
-        if interest and interest.id not in ids:
-            ids.append(interest.id)
+        matches = exact_matches or list(
+            active.filter(name__icontains=normalized).order_by("name", "id")[:10]
+        )
+        for interest in matches:
+            if interest.id not in ids:
+                ids.append(interest.id)
             matched_names.add(interest.name.lower())
-            matched_names.add(name.lower())
+        if matches:
+            matched_names.add(normalized.lower())
     return ids, matched_names
 
 
@@ -347,16 +362,69 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
             n.lower() for n in Interest.objects.filter(id__in=interest_ids).values_list("name", flat=True)
         }
 
-    qd = _to_querydict(merged, interest_ids)
     candidates = _ordered_candidates(user, merged.get("mode"))
-    qs = selectors.apply_filters(
-        User.objects.filter(id__in=[u.id for u in candidates]).select_related("profile").prefetch_related(
-            "profile__interests", "profile__languages"
-        ),
-        user, qd,
+    logger.info(
+        "AI discovery candidate pipeline: base=%s intentions=%s interests=%s languages=%s",
+        len(candidates), merged.get("intentions") or [], interest_ids, merged.get("languages") or [],
     )
-    order = {u.id: i for i, u in enumerate(candidates)}
-    filtered = sorted(qs, key=lambda u: order.get(u.id, 10**6))[:MAX_CANDIDATES_SCORED]
+
+    # The eligible candidate set is deliberately bounded before applying
+    # conversational filters. Apply these filters in Python over prefetched
+    # profile data: JSON-array and M2M joins have differed across supported
+    # database backends and were incorrectly eliminating valid candidates.
+    filtered = candidates
+    age_min, age_max = merged.get("age_min"), merged.get("age_max")
+    if (age_min or age_max) and not (
+        int(age_min or 18) <= 18 and int(age_max or 99) >= 99
+    ):
+        filtered = [
+            candidate for candidate in filtered
+            if candidate.profile.age is not None
+            and candidate.profile.age >= int(age_min or 18)
+            and candidate.profile.age <= int(age_max or 99)
+        ]
+
+    requested_intentions = set(merged.get("intentions") or [])
+    if requested_intentions:
+        filtered = [
+            candidate for candidate in filtered
+            if requested_intentions.intersection(
+                getattr(candidate.profile, "relationship_intentions", None) or []
+            )
+        ]
+
+    if interest_ids:
+        requested_interest_ids = set(interest_ids)
+        filtered = [
+            candidate for candidate in filtered
+            if requested_interest_ids.intersection(
+                {interest.id for interest in candidate.profile.interests.all()}
+            )
+        ]
+
+    language_codes = set(merged.get("languages") or [])
+    if language_codes:
+        filtered = [
+            candidate for candidate in filtered
+            if language_codes.intersection(
+                {language.code for language in candidate.profile.languages.all()}
+            )
+        ]
+
+    country_code = merged.get("country_code")
+    if country_code:
+        filtered = [
+            candidate for candidate in filtered
+            if candidate.profile.country_code.upper() == country_code.upper()
+        ]
+
+    if merged.get("verified_only"):
+        filtered = [
+            candidate for candidate in filtered
+            if selectors.profile_is_verified(candidate.profile)
+        ]
+
+    logger.info("AI discovery candidate pipeline: after_filters=%s", len(filtered))
     filtered = _apply_keyword_filter(filtered, merged.get("keywords"))[:MAX_CANDIDATES_SCORED]
 
     excluded = _excluded_candidate_ids(user)

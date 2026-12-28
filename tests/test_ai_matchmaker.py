@@ -41,7 +41,10 @@ def authed(email="me@example.com"):
 
 def give_common_ground(user_a, user_b):
     """Shared intention + interest + language so score_pair > 0."""
-    interest = Interest.objects.create(name="Travel", slug="travel", category="travel")
+    interest, _ = Interest.objects.get_or_create(
+        name="Travel",
+        defaults={"slug": "travel", "category": "travel"},
+    )
     lang, _ = ProfileLanguage.objects.get_or_create(code="EN", defaults={"name": "English"})
     for user in (user_a, user_b):
         profile = user.profile
@@ -50,6 +53,15 @@ def give_common_ground(user_a, user_b):
         profile.interests.add(interest)
         profile.languages.add(lang)
     return interest
+
+
+def activate_premium(user):
+    """Grant the paid entitlement required by compatibility-insight endpoints."""
+    from apps.subscriptions.models import MembershipPlan
+    from apps.subscriptions.services import activate_subscription
+
+    plan = MembershipPlan.objects.get(tier="premium")
+    activate_subscription(user=user, plan=plan, provider="stripe")
 
 
 def mock_provider(monkeypatch, texts):
@@ -231,6 +243,7 @@ def test_match_discovery_invalid_json_retries_then_fails(monkeypatch):
 
 def test_compatibility_endpoint(monkeypatch):
     client, me = authed()
+    activate_premium(me)
     other = make_user("compat@example.com")
     give_common_ground(me, other)
 
@@ -245,6 +258,13 @@ def test_compatibility_endpoint(monkeypatch):
 
 def test_compatibility_blocked_candidate_404(monkeypatch):
     client, me = authed()
+    from apps.subscriptions.models import MembershipPlan
+    from apps.subscriptions import services as subscription_services
+
+    premium = MembershipPlan.objects.get(tier="premium")
+    subscription_services.activate_subscription(
+        user=me, plan=premium, provider="stripe",
+    )
     other = make_user("nope@example.com")
     Block.objects.create(blocker=other, blocked=me)
     mock_provider(monkeypatch, [])
@@ -255,6 +275,7 @@ def test_compatibility_blocked_candidate_404(monkeypatch):
 def test_compatibility_rule_fallback(monkeypatch):
     """Provider down → deterministic rule-based explanation, still 200."""
     client, me = authed()
+    activate_premium(me)
     other = make_user("fallback@example.com")
     give_common_ground(me, other)
 
