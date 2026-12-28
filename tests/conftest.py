@@ -89,16 +89,19 @@ def _disable_throttling(settings, monkeypatch):
     from django.urls import get_resolver
     from rest_framework.views import APIView
 
-    list(get_resolver().url_patterns)
-    pending = [APIView]
-    seen = set()
-    while pending:
-        view_class = pending.pop()
-        if view_class in seen:
-            continue
-        seen.add(view_class)
-        monkeypatch.setattr(view_class, "throttle_classes", [], raising=False)
-        pending.extend(view_class.__subclasses__())
+    def disable_view_throttles(patterns):
+        for pattern in patterns:
+            nested_patterns = getattr(pattern, "url_patterns", None)
+            if nested_patterns is not None:
+                disable_view_throttles(nested_patterns)
+                continue
+            callback = pattern.callback
+            view_class = getattr(callback, "cls", None) or getattr(callback, "view_class", None)
+            if view_class and issubclass(view_class, APIView):
+                monkeypatch.setattr(view_class, "throttle_classes", [], raising=False)
+
+    monkeypatch.setattr(APIView, "throttle_classes", [])
+    disable_view_throttles(get_resolver().url_patterns)
     # Staff MFA enforcement is covered by dedicated tests; keep it off here so
     # role-based admin tests can authenticate without a TOTP device.
     settings.REQUIRE_MFA_FOR_STAFF = False
