@@ -50,7 +50,14 @@ def has_call_entitlement(user, call_type: str = CallType.AUDIO) -> bool:
 
     if call_type == CallType.VIDEO:
         has_video, _value = user_has_entitlement(user, EntitlementKey.VIDEO_CALLS.value)
-        return has_video
+        if has_video:
+            return True
+        # Keep the published Premium/Elite video-call policy effective when a
+        # database has not yet received the video-entitlement seed migration.
+        # user_tier only returns a paid tier for a currently active subscription.
+        from apps.subscriptions.services import user_tier
+
+        return user_tier(user) in {"premium", "elite"}
     has, _value = user_has_entitlement(user, EntitlementKey.AUDIO_CALLS.value)
     if has:
         return True
