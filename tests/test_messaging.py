@@ -235,7 +235,7 @@ async def test_websocket_send_and_receive():
     connected, _ = await communicator.connect()
     assert connected
 
-    await communicator.send_json_to({"type": "chat.send", "body": "ws hello"})
+    await communicator.send_json_to({"type": "chat.send", "body": "ws hello", "idempotency_key": "ws-hello-message-001"})
     response = await communicator.receive_json_from(timeout=30)
     assert response.get("body") == "ws hello" or "ws hello" in str(response)
     await communicator.disconnect()
