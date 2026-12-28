@@ -354,7 +354,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
     requested_intentions = set(qd.getlist("intentions"))
     qd.setlist("intentions", [])
     candidates = _ordered_candidates(user, merged.get("mode"))
-    logger.info(
+    logger.warning(
         "AI discovery candidate pipeline: base=%s intentions=%s interests=%s languages=%s",
         len(candidates), merged.get("intentions") or [], interest_ids, merged.get("languages") or [],
     )
@@ -373,7 +373,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
                 getattr(candidate.profile, "relationship_intentions", None) or []
             )
         ]
-    logger.info("AI discovery candidate pipeline: after_filters=%s", len(filtered))
+    logger.warning("AI discovery candidate pipeline: after_filters=%s ids=%s", len(filtered), [str(u.id) for u in filtered])
     filtered = _apply_keyword_filter(filtered, merged.get("keywords"))[:MAX_CANDIDATES_SCORED]
 
     excluded = _excluded_candidate_ids(user)
