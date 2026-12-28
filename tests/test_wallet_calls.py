@@ -495,6 +495,35 @@ def test_video_call_allowed_for_paid_member_and_type_is_persisted():
     assert payload["status"] == "ringing"
 
 
+@pytest.mark.parametrize("tier", ["premium", "elite"])
+def test_paid_tier_video_access_survives_missing_seed_entitlement(tier):
+    """A pending entitlement migration must not disable paid video calls."""
+    from apps.calls import services as call_services
+    from apps.subscriptions.models import EntitlementKey, MembershipPlan, PlanEntitlement
+
+    a, b = _matched()
+    plan = MembershipPlan.objects.get(tier=tier)
+    sub_services.activate_subscription(user=a, plan=plan, provider="stripe")
+    PlanEntitlement.objects.filter(
+        plan=plan, key=EntitlementKey.VIDEO_CALLS.value,
+    ).delete()
+
+    assert call_services.has_call_entitlement(a, "video") is True
+
+    client = authed("call_a@example.com")
+    entitlement = client.get("/api/v1/calls/entitlement/")
+    assert entitlement.status_code == 200
+    assert entitlement.json()["data"]["can_video"] is True
+
+    response = client.post(
+        "/api/v1/calls/start/",
+        {"callee_id": str(b.id), "call_type": "video"},
+        format="json",
+    )
+    assert response.status_code == 201, response.content
+    assert response.json()["data"]["call"]["call_type"] == "video"
+
+
 def test_new_call_expires_abandoned_ringing_call_for_same_pair():
     from datetime import timedelta
     from django.utils import timezone
