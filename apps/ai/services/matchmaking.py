@@ -409,7 +409,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
             if selectors.profile_is_verified(candidate.profile)
         ]
 
-    logger.info("AI discovery candidate pipeline: after_filters=%s", len(filtered))
+    logger.warning("AI discovery diagnostic: after_filters=%s intentions=%s interests=%s", len(filtered), merged.get("intentions"), interest_ids)
     filtered = _apply_keyword_filter(filtered, merged.get("keywords"))[:MAX_CANDIDATES_SCORED]
 
     excluded = _excluded_candidate_ids(user)
@@ -424,6 +424,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
         score = round(score * feedback_mult.get(candidate.id, 1.0), 4)
         if score > 0:
             scored.append({"candidate": candidate, "score": score, "factors": factors})
+    logger.warning("AI discovery diagnostic: scored=%s scores=%s", len(scored), [(str(item["candidate"].id), item["score"], item["factors"]) for item in scored])
     scored.sort(key=lambda item: item["score"], reverse=True)
     top = scored[:limit]
 
