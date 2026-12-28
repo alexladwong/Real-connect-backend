@@ -1,0 +1,53 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0b12">
+  <meta name="description" content="Real-Connect is a thoughtful space for meaningful connections, genuine chemistry and intentional dating.">
+  <title>Real-Connect — Connection, with intention</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b0b12;--panel:#13131d;--muted:#a6a3b3;--gold:#d9b77a;--cream:#f7f1e7;--line:rgba(255,255,255,.1)}
+    *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:radial-gradient(ellipse at 78% 8%,rgba(126,77,111,.2),transparent 34%),radial-gradient(ellipse at 12% 50%,rgba(180,137,79,.09),transparent 32%),var(--bg);color:var(--cream);font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.6}
+    a{color:inherit;text-decoration:none}.wrap{width:min(1160px,calc(100% - 48px));margin:auto}.nav{height:82px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}.brand{display:flex;gap:12px;align-items:center;font-size:18px;font-weight:750;letter-spacing:.04em}.mark{width:34px;height:34px;border:1px solid var(--gold);border-radius:50%;display:grid;place-items:center;color:var(--gold);font-family:Georgia,serif;font-size:20px}.navlinks{display:flex;gap:30px;color:#c4bfcb;font-size:13px}.navlinks a:hover,.textlink:hover{color:var(--gold)}.navcta{border:1px solid rgba(217,183,122,.65);border-radius:99px;padding:10px 18px;color:var(--gold);font-size:13px}
+    .hero{min-height:640px;display:grid;grid-template-columns:1.1fr .9fr;gap:48px;align-items:center;padding:78px 0 88px}.eyebrow{display:inline-flex;gap:10px;align-items:center;color:var(--gold);font-size:11px;letter-spacing:.2em;text-transform:uppercase}.eyebrow:before{content:"";width:28px;height:1px;background:var(--gold)}h1{font-family:Georgia,"Times New Roman",serif;font-size:clamp(54px,7vw,88px);font-weight:400;line-height:.99;letter-spacing:-.045em;margin:24px 0}h1 em{color:var(--gold);font-weight:400}.lead{max-width:520px;color:#b8b4c1;font-size:17px;line-height:1.8}.actions{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:34px}.button{display:inline-flex;align-items:center;justify-content:center;padding:14px 22px;border-radius:99px;background:var(--gold);color:#17131a;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.08)}.textlink{font-size:13px;color:#d6d0dc;padding:12px}.visual{position:relative;min-height:440px;display:grid;place-items:center}.orb{width:min(390px,82vw);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 36% 30%,rgba(233,196,143,.36),transparent 24%),radial-gradient(circle at 65% 68%,rgba(128,77,110,.6),transparent 38%),linear-gradient(145deg,#29202c,#11121b 65%);border:1px solid rgba(217,183,122,.28);box-shadow:0 0 100px rgba(151,99,118,.13),inset 0 0 70px rgba(217,183,122,.06);position:relative}.orb:before,.orb:after{content:"";position:absolute;border:1px solid rgba(217,183,122,.28);border-radius:50%;inset:9% -8%;transform:rotate(-28deg)}.orb:after{inset:-8% 9%;transform:rotate(34deg)}.orbitword{position:absolute;inset:0;display:grid;place-items:center;text-align:center;font-family:Georgia,serif;font-size:clamp(25px,3vw,36px);line-height:1.2}.orbitword span{display:block;color:var(--gold);font-style:italic}.floating{position:absolute;background:rgba(20,19,29,.88);border:1px solid var(--line);backdrop-filter:blur(14px);padding:14px 17px;border-radius:14px;color:#d8d3df;font-size:12px;box-shadow:0 18px 50px #0005}.floating strong{display:block;color:var(--gold);font-size:13px;margin-bottom:2px}.f1{top:13%;right:-2%}.f2{bottom:13%;left:-2%}
+    .strip{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:23px 0;color:#aaa5b3;font-size:12px;letter-spacing:.13em;text-transform:uppercase;text-align:center}.strip span{color:var(--gold);padding:0 13px}.section{padding:96px 0}.sectionhead{max-width:650px;margin-bottom:42px}.sectionhead h2{font-family:Georgia,serif;font-size:clamp(36px,4vw,52px);font-weight:400;line-height:1.1;margin:16px 0}.sectionhead p{color:var(--muted);margin:0}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.card{background:linear-gradient(145deg,rgba(255,255,255,.055),rgba(255,255,255,.018));border:1px solid var(--line);border-radius:18px;padding:27px;min-height:220px}.num{font-family:Georgia,serif;color:var(--gold);font-size:25px}.card h3{font-family:Georgia,serif;font-weight:400;font-size:23px;margin:23px 0 8px}.card p{color:var(--muted);font-size:14px;margin:0}.statement{background:linear-gradient(110deg,rgba(116,72,102,.22),rgba(217,183,122,.07));border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:68px 0;text-align:center}.statement blockquote{max-width:800px;margin:auto;font-family:Georgia,serif;font-size:clamp(27px,4vw,43px);line-height:1.25}.statement blockquote em{color:var(--gold);font-weight:400}.statement p{color:var(--muted);font-size:13px;margin:20px 0 0}.footer{padding:34px 0;display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;color:#8e8998;font-size:12px}.footlinks{display:flex;gap:22px}.footlinks a:hover{color:var(--gold)}
+    @media(max-width:760px){.wrap{width:min(100% - 36px,560px)}.nav{height:70px}.navlinks{display:none}.hero{grid-template-columns:1fr;padding:64px 0 60px;gap:10px}.hero-copy{text-align:center}.hero .eyebrow{justify-content:center}.lead{margin:auto}.actions{justify-content:center}.visual{min-height:350px}.orb{width:min(310px,78vw)}.f1{right:0;top:7%}.f2{left:0;bottom:7%}.cards{grid-template-columns:1fr}.section{padding:70px 0}.footer{justify-content:center;text-align:center}.footlinks{width:100%;justify-content:center}}
+    @media(prefers-reduced-motion:no-preference){.orb{animation:float 9s ease-in-out infinite}@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}}
+  </style>
+</head>
+<body>
+  <header class="wrap nav">
+    <a class="brand" href="/" aria-label="Real-Connect home"><span class="mark">R</span> REAL-CONNECT</a>
+    <nav class="navlinks" aria-label="Main navigation"><a href="#vision">Our vision</a><a href="#experience">The experience</a><a href="#principles">Our principles</a></nav>
+    <a class="navcta" href="/api/docs/">Developer access</a>
+  </header>
+  <main>
+    <section class="wrap hero">
+      <div class="hero-copy">
+        <div class="eyebrow">A more meaningful way to meet</div>
+        <h1>Connection,<br><em>with intention.</em></h1>
+        <p class="lead">A modern space for genuine chemistry, thoughtful discovery and relationships that begin with knowing one another.</p>
+        <div class="actions"><a class="button" href="#experience">Discover the experience</a><a class="textlink" href="/api/docs/">Explore the platform API ↗</a></div>
+      </div>
+      <div class="visual" aria-label="Abstract Real-Connect connection artwork">
+        <div class="orb"><div class="orbitword">Beyond the swipe.<span>Into something real.</span></div></div>
+        <div class="floating f1"><strong>01 / INTENTION</strong>Know what brings you together.</div>
+        <div class="floating f2"><strong>02 / CONNECTION</strong>Make every conversation count.</div>
+      </div>
+    </section>
+    <div class="strip">Meaningful discovery <span>✦</span> Genuine conversations <span>✦</span> Intentional connection</div>
+    <section class="wrap section" id="vision">
+      <div class="sectionhead"><div class="eyebrow">The Real-Connect vision</div><h2>Not just another match.<br>A better beginning.</h2><p>We believe the best connections grow from shared values, honest communication and the freedom to be yourself.</p></div>
+      <div class="cards" id="experience">
+        <article class="card"><div class="num">01</div><h3>Discover with depth</h3><p>Move beyond surface-level browsing. Build a clearer picture of the people, interests and intentions that align with yours.</p></article>
+        <article class="card"><div class="num">02</div><h3>Connect naturally</h3><p>Create room for thoughtful conversations and mutual understanding, at a pace that feels right for both people.</p></article>
+        <article class="card"><div class="num">03</div><h3>Make it meaningful</h3><p>Turn promising conversations into real-world possibilities with intentional planning and shared experiences.</p></article>
+      </div>
+    </section>
+    <section class="statement" id="principles"><div class="wrap"><blockquote>“The right connection is not about finding someone perfect. It is about finding <em>something genuine</em> together.”</blockquote><p>REAL-CONNECT · BUILT AROUND HUMAN CONNECTION</p></div></section>
+  </main>
+  <footer class="wrap footer"><span>© {% now "Y" %} Real-Connect. All rights reserved.</span><div class="footlinks"><a href="/api/docs/">API documentation</a><a href="/admin/">Operations</a><a href="/api/v1/health/health/">Service status</a></div></footer>
+</body>
+</html>
