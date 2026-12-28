@@ -10,7 +10,7 @@ from apps.safety.contact_filter import detect_contact_info
 from apps.safety.models import ContactShareAttempt
 from apps.subscriptions import services as sub_services
 from apps.wallet import services as wallet_services
-from apps.wallet.models import WalletTransaction
+from apps.wallet.models import ActionCost, WalletTransaction
 
 pytestmark = pytest.mark.django_db
 
