@@ -2,7 +2,6 @@
 import logging
 
 from django.db import transaction
-from django.utils import timezone
 
 from apps.wallet.models import (
     ActionCost,
@@ -303,9 +302,16 @@ def adjust(*, user, amount: int, reason: str, actor=None,
     )
     if tx is None:
         existing = WalletTransaction.objects.filter(idempotency_key=key).first()
-        if existing and existing.user_id == user.pk and existing.amount == amount and existing.tx_type == TransactionType.ADMIN_ADJUSTMENT:
+        if (
+            existing
+            and existing.user_id == user.pk
+            and existing.tx_type == TransactionType.ADMIN_ADJUSTMENT
+            and existing.amount == amount
+            and (existing.metadata_safe or {}).get("reason") == clean_reason
+            and existing.actor_id == (actor.pk if actor else None)
+        ):
             return existing
-        raise ValueError("Adjustment reference has already been used.")
+        raise ValueError("Adjustment reference has already been used for a different operation.")
     return tx
 
 
