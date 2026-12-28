@@ -1,0 +1,8 @@
+{% extends "admin/change_form.html" %}
+{% load i18n %}
+{% block object-tools-items %}
+  {% if wallet_adjust_url %}
+    <li><a href="{{ wallet_adjust_url }}">Adjust wallet balance</a></li>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}
