@@ -113,6 +113,71 @@ def test_premium_to_elite_upgrade_grants_only_monthly_difference():
     assert wallet_services.balance_for(user) == 900
 
 
+def test_elite_profile_boost_charges_once_and_enforces_duration_and_cooldown():
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from rest_framework.exceptions import ValidationError
+
+    from apps.profiles.boosts import activate_profile_boost
+    from apps.profiles.models import Profile, ProfileBoost
+    from apps.subscriptions.models import MembershipPlan
+    from apps.subscriptions.services import seed_default_plans
+
+    user = make_user("elite-boost@example.com")
+    user.email_verified_at = timezone.now()
+    user.save(update_fields=["email_verified_at"])
+    Profile.objects.create(user=user, is_discoverable=True, visibility="public")
+    seed_default_plans()
+    elite = MembershipPlan.objects.get(tier="elite")
+    sub_services.activate_subscription(user=user, plan=elite, provider="test")
+
+    assert wallet_services.balance_for(user) == 900
+    first = activate_profile_boost(user)
+    assert first.expires_at - first.started_at == timedelta(minutes=30)
+    assert wallet_services.balance_for(user) == 850
+
+    # A retry while the boost is active returns it without another debit.
+    retry = activate_profile_boost(user)
+    assert retry.pk == first.pk
+    assert wallet_services.balance_for(user) == 850
+    assert WalletTransaction.objects.filter(
+        user=user, tx_type="spend", reference=str(first.pk),
+    ).count() == 1
+
+    # Expiry does not bypass the 24-hour cooldown.
+    first.expires_at = timezone.now() - timedelta(seconds=1)
+    first.save(update_fields=["expires_at", "updated_at"])
+    with pytest.raises(ValidationError):
+        activate_profile_boost(user)
+    assert wallet_services.balance_for(user) == 850
+
+    # After the cooldown, a new boost is allowed and charged once.
+    first.started_at = timezone.now() - timedelta(hours=25)
+    first.save(update_fields=["started_at", "updated_at"])
+    second = activate_profile_boost(user)
+    assert second.pk != first.pk
+    assert wallet_services.balance_for(user) == 800
+    assert ProfileBoost.objects.filter(user=user).count() == 2
+
+
+def test_free_member_cannot_activate_elite_profile_boost():
+    from rest_framework.exceptions import ValidationError
+
+    from apps.profiles.boosts import activate_profile_boost
+    from apps.profiles.models import Profile
+
+    user = make_user("free-boost@example.com")
+    user.email_verified_at = timezone.now()
+    user.save(update_fields=["email_verified_at"])
+    Profile.objects.create(user=user, is_discoverable=True, visibility="public")
+
+    with pytest.raises(ValidationError):
+        activate_profile_boost(user)
+    assert wallet_services.balance_for(user) == 0
+    assert not WalletTransaction.objects.filter(user=user, tx_type="spend").exists()
+
+
 def test_wallet_balance_endpoint():
     make_user("w2@example.com")
     client = authed("w2@example.com")
