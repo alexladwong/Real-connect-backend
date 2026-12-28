@@ -18,7 +18,7 @@ def _reseed_reference_data():
 
     WalletConfig.objects.update_or_create(
         singleton_key="default",
-        defaults={"welcome_points": 500, "call_min_coins": 10},
+        defaults={"welcome_points": 100, "call_min_coins": 10},
     )
     for key, label, cost, desc in (
         ("message_send", "Send a message", 1, "One point per message for free members"),
@@ -70,7 +70,7 @@ def _ensure_reference_seeds(request):
 
 
 @pytest.fixture(autouse=True)
-def _disable_throttling(settings):
+def _disable_throttling(settings, monkeypatch):
     """Lift DRF throttle rates during tests; rate-limit behaviour is tested explicitly."""
     rf = settings.REST_FRAMEWORK
     rf["DEFAULT_THROTTLE_RATES"] = {
@@ -82,6 +82,10 @@ def _disable_throttling(settings):
         "ai": "10000/minute",
     }
     rf["DEFAULT_THROTTLE_CLASSES"] = []
+    # APIView captures default throttle classes when view classes are imported;
+    # changing REST_FRAMEWORK alone does not update those already-loaded views.
+    from rest_framework.views import APIView
+    monkeypatch.setattr(APIView, "throttle_classes", [])
     # Staff MFA enforcement is covered by dedicated tests; keep it off here so
     # role-based admin tests can authenticate without a TOTP device.
     settings.REQUIRE_MFA_FOR_STAFF = False
