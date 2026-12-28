@@ -48,12 +48,19 @@ class CallStartSerializer(serializers.Serializer):
     """Validate call targets before querying UUID-backed user records."""
 
     callee_id = serializers.UUIDField(required=False)
-    user_id = serializers.UUIDField(required=False, write_only=True)
     call_type = serializers.ChoiceField(choices=CallType.choices, required=False, default=CallType.AUDIO)
 
-    def validate(self, attrs):
-        callee_id = attrs.get("callee_id") or attrs.get("user_id")
-        if callee_id is None:
+    def to_internal_value(self, data):
+        # Preserve the previous API contract: a truthy callee_id takes
+        # precedence, otherwise fall back to user_id; call types are
+        # case-insensitive. Validate only the selected recipient.
+        normalized = data.copy()
+        target = normalized.get("callee_id") or normalized.get("user_id")
+        if target is None:
             raise serializers.ValidationError({"callee_id": "Required."})
-        attrs["callee_id"] = callee_id
-        return attrs
+        normalized["callee_id"] = target
+        normalized.pop("user_id", None)
+        call_type = normalized.get("call_type")
+        if call_type is not None:
+            normalized["call_type"] = str(call_type).lower()
+        return super().to_internal_value(normalized)
