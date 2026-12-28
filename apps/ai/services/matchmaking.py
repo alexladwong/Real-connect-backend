@@ -135,20 +135,35 @@ def parse_discovery_query(user, text: str) -> tuple[dict, dict]:
     return parsed, meta
 
 
-def _resolve_interest_ids(names: list[str]) -> tuple[list[int], set[str]]:
-    """Map free-text interest names to Interest ids. Returns (ids, matched_names)."""
-    ids: list[int] = []
+def _resolve_interest_ids(names: list[str]) -> tuple[list, set[str]]:
+    """Resolve every equivalent exact interest record, avoiding arbitrary duplicates.
+
+    Interest names are unique case-sensitively, so legacy data can contain
+    values such as "Travel" and "travel". Returning only the first iexact
+    match can select a taxonomy row that is not attached to the candidate.
+    """
+    ids = []
     matched_names: set[str] = set()
+    active = Interest.objects.filter(is_active=True)
     for name in names:
-        interest = (
-            Interest.objects.filter(is_active=True)
-            .filter(Q(name__iexact=name) | Q(slug__iexact=name.lower().replace(" ", "-")) | Q(name__icontains=name))
-            .first()
+        normalized = name.strip()
+        if not normalized:
+            continue
+        exact_matches = list(
+            active.filter(
+                Q(name__iexact=normalized)
+                | Q(slug__iexact=normalized.lower().replace(" ", "-"))
+            ).order_by("name", "id")
         )
-        if interest and interest.id not in ids:
-            ids.append(interest.id)
+        matches = exact_matches or list(
+            active.filter(name__icontains=normalized).order_by("name", "id")[:10]
+        )
+        for interest in matches:
+            if interest.id not in ids:
+                ids.append(interest.id)
             matched_names.add(interest.name.lower())
-            matched_names.add(name.lower())
+        if matches:
+            matched_names.add(normalized.lower())
     return ids, matched_names
 
 
@@ -358,7 +373,6 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
     # profile data: JSON-array and M2M joins have differed across supported
     # database backends and were incorrectly eliminating valid candidates.
     filtered = candidates
-    logger.warning("AI discovery candidates: %s", [(str(x.id), x.profile.age, x.profile.relationship_intentions, list(x.profile.interests.values_list("id", flat=True)), list(x.profile.languages.values_list("code", flat=True)), x.profile.country_code, x.email_verified_at is not None) for x in filtered])
     age_min, age_max = merged.get("age_min"), merged.get("age_max")
     if (age_min or age_max) and not (
         int(age_min or 18) <= 18 and int(age_max or 99) >= 99
@@ -369,7 +383,6 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
             and candidate.profile.age >= int(age_min or 18)
             and candidate.profile.age <= int(age_max or 99)
         ]
-    logger.warning("AI discovery after age filter: %s", len(filtered))
 
     requested_intentions = set(merged.get("intentions") or [])
     if requested_intentions:
@@ -379,7 +392,6 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
                 getattr(candidate.profile, "relationship_intentions", None) or []
             )
         ]
-    logger.warning("AI discovery after intention filter: %s", len(filtered))
 
     if interest_ids:
         requested_interest_ids = set(interest_ids)
@@ -389,7 +401,6 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
                 {interest.id for interest in candidate.profile.interests.all()}
             )
         ]
-    logger.warning("AI discovery after interest filter: %s", len(filtered))
 
     language_codes = set(merged.get("languages") or [])
     if language_codes:
@@ -399,7 +410,6 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
                 {language.code for language in candidate.profile.languages.all()}
             )
         ]
-    logger.warning("AI discovery after language filter: %s", len(filtered))
 
     country_code = merged.get("country_code")
     if country_code:
@@ -414,7 +424,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
             if selectors.profile_is_verified(candidate.profile)
         ]
 
-    logger.warning("AI discovery diagnostic: after_filters=%s intentions=%s interests=%s", len(filtered), merged.get("intentions"), interest_ids)
+    logger.info("AI discovery candidate pipeline: after_filters=%s", len(filtered))
     filtered = _apply_keyword_filter(filtered, merged.get("keywords"))[:MAX_CANDIDATES_SCORED]
 
     excluded = _excluded_candidate_ids(user)
@@ -429,7 +439,6 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
         score = round(score * feedback_mult.get(candidate.id, 1.0), 4)
         if score > 0:
             scored.append({"candidate": candidate, "score": score, "factors": factors})
-    logger.warning("AI discovery diagnostic: scored=%s scores=%s", len(scored), [(str(item["candidate"].id), item["score"], item["factors"]) for item in scored])
     scored.sort(key=lambda item: item["score"], reverse=True)
     top = scored[:limit]
 
