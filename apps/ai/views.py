@@ -51,6 +51,7 @@ from apps.ai.services import memory as memory_service
 from apps.common.api_view import ApiView
 from apps.common.pagination import api_response
 from apps.common.permissions import IsActiveAccount
+from apps.ai.permissions import HasPaidAIAccess
 from apps.matchmaking import services as matchmaking_services
 from apps.profiles.models import Profile
 from apps.profiles.serializers import PublicProfileSerializer
@@ -81,7 +82,7 @@ def _daily_limit_response(user):
 class AIStatusView(ApiView):
     """Report the active AI provider and whether it is configured."""
 
-    permission_classes = [IsActiveAccount]
+    permission_classes = [IsActiveAccount, HasPaidAIAccess]
 
     @extend_schema(
         responses=inline_serializer(
