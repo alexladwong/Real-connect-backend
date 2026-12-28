@@ -353,8 +353,10 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
     # preserving "any requested intention" semantics on PostgreSQL/PostGIS.
     requested_intentions = set(qd.getlist("intentions"))
     qd.setlist("intentions", [])
+    requested_interest_ids = set(interest_ids)
+    qd.setlist("interests", [])
     candidates = _ordered_candidates(user, merged.get("mode"))
-    logger.warning(
+    logger.info(
         "AI discovery candidate pipeline: base=%s intentions=%s interests=%s languages=%s",
         len(candidates), merged.get("intentions") or [], interest_ids, merged.get("languages") or [],
     )
@@ -373,7 +375,14 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
                 getattr(candidate.profile, "relationship_intentions", None) or []
             )
         ]
-    logger.warning("AI discovery candidate pipeline: after_filters=%s ids=%s", len(filtered), [str(u.id) for u in filtered])
+    if requested_interest_ids:
+        filtered = [
+            candidate for candidate in filtered
+            if requested_interest_ids.intersection(
+                set(candidate.profile.interests.values_list("id", flat=True))
+            )
+        ]
+    logger.info("AI discovery candidate pipeline: after_filters=%s", len(filtered))
     filtered = _apply_keyword_filter(filtered, merged.get("keywords"))[:MAX_CANDIDATES_SCORED]
 
     excluded = _excluded_candidate_ids(user)
