@@ -1,0 +1,42 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    DJANGO_SETTINGS_MODULE=config.settings.production \
+    PORT=8000
+
+WORKDIR /app
+
+# GeoDjango/PostGIS requires native GDAL, GEOS and PROJ libraries.
+# Keep these system libraries in the same image used to run the API.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libpq-dev \
+    libmagic1 \
+    libgdal-dev \
+    gdal-bin \
+    libgeos-dev \
+    libproj-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements/ requirements/
+RUN pip install --no-cache-dir -r requirements/base.txt
+
+COPY . .
+
+# Vercel's native Python builder cannot provide GDAL/GEOS. Collect static
+# assets inside this image, where the native geospatial libraries exist.
+# These are disposable build-only settings; real secrets and service URLs
+# must be supplied through the Vercel project's runtime environment.
+RUN SECRET_KEY="real-connect-static-build-only-key-not-for-runtime-000000000000000000" \
+    DATABASE_URL="postgis://build:build@127.0.0.1:5432/build" \
+    REDIS_URL="redis://127.0.0.1:6379/0" \
+    ALLOWED_HOSTS="localhost" \
+    CORS_ALLOWED_ORIGINS="https://localhost" \
+    python manage.py collectstatic --noinput
+
+EXPOSE 8000
+
+CMD ["sh", "-c", "uvicorn config.asgi:application --host 0.0.0.0 --port ${PORT:-8000}"]
