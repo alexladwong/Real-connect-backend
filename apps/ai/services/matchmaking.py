@@ -349,6 +349,10 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
 
     qd = _to_querydict(merged, interest_ids)
     candidates = _ordered_candidates(user, merged.get("mode"))
+    logger.info(
+        "AI discovery candidate pipeline: base=%s intentions=%s interests=%s languages=%s",
+        len(candidates), merged.get("intentions") or [], interest_ids, merged.get("languages") or [],
+    )
     qs = selectors.apply_filters(
         User.objects.filter(id__in=[u.id for u in candidates]).select_related("profile").prefetch_related(
             "profile__interests", "profile__languages"
@@ -357,6 +361,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
     )
     order = {u.id: i for i, u in enumerate(candidates)}
     filtered = sorted(qs, key=lambda u: order.get(u.id, 10**6))[:MAX_CANDIDATES_SCORED]
+    logger.info("AI discovery candidate pipeline: after_filters=%s", len(filtered))
     filtered = _apply_keyword_filter(filtered, merged.get("keywords"))[:MAX_CANDIDATES_SCORED]
 
     excluded = _excluded_candidate_ids(user)
