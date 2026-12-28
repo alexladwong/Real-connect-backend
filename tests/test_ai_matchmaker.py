@@ -41,7 +41,7 @@ def authed(email="me@example.com"):
 
 def give_common_ground(user_a, user_b):
     """Shared intention + interest + language so score_pair > 0."""
-    interest = Interest.objects.create(name="Travel", slug="travel", category="travel")
+    interest, _ = Interest.objects.get_or_create(name="Travel", defaults={"slug": "travel", "category": "travel"})
     lang, _ = ProfileLanguage.objects.get_or_create(code="EN", defaults={"name": "English"})
     for user in (user_a, user_b):
         profile = user.profile

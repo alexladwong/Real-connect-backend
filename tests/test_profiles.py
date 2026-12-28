@@ -63,7 +63,7 @@ def test_profile_rejects_invalid_intention():
 
 
 def test_interests_crud_listing():
-    Interest.objects.create(name="Hiking", slug="hiking", category="hobby")
+    Interest.objects.get_or_create(name="Hiking", defaults={"slug": "hiking", "category": "hobby"})
     client = APIClient()
     resp = client.get("/api/v1/interests/interests/")
     assert resp.status_code == 200

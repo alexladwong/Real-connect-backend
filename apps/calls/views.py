@@ -1,7 +1,7 @@
 """Call REST API — lifecycle + WebRTC config."""
 from apps.calls import services
 from apps.calls.models import CallSession
-from apps.calls.serializers import CallSessionSerializer
+from apps.calls.serializers import CallSessionSerializer, CallStartSerializer
 from apps.common.api_view import ApiView
 from apps.common.pagination import api_response
 from apps.common.permissions import IsActiveAccount
@@ -63,12 +63,16 @@ class CallListView(ApiView):
 class CallCreateView(ApiView):
     permission_classes = [IsActiveAccount]
 
+    @extend_schema(request=CallStartSerializer)
     def post(self, request):
-        callee_id = request.data.get("callee_id") or request.data.get("user_id")
-        if not callee_id:
-            raise ValidationError({"callee_id": "Required."})
-        call_type = str(request.data.get("call_type", "audio")).lower()
-        call = services.start_call(request.user, str(callee_id), call_type=call_type)
+        serializer = CallStartSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payload = serializer.validated_data
+        call = services.start_call(
+            request.user,
+            str(payload["callee_id"]),
+            call_type=payload["call_type"],
+        )
         return api_response(
             {"call": CallSessionSerializer(call, context={"request": request}).data,
              "ice_servers": services.ice_servers()},

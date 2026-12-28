@@ -18,12 +18,12 @@ def _reseed_reference_data():
 
     WalletConfig.objects.update_or_create(
         singleton_key="default",
-        defaults={"welcome_points": 500, "call_min_coins": 10},
+        defaults={"welcome_points": 100, "call_min_coins": 10},
     )
     for key, label, cost, desc in (
         ("message_send", "Send a message", 1, "One point per message for free members"),
         ("audio_call_minute", "Audio call minute", 10, "Ten points per started minute for free members"),
-        ("profile_boost", "Profile boost", 50, "Boost your profile in discovery for 24 hours"),
+        ("profile_boost", "Profile boost", 50, "Elite profile boost for 30 minutes; 24-hour cooldown"),
     ):
         ActionCost.objects.update_or_create(
             key=key,
@@ -70,7 +70,7 @@ def _ensure_reference_seeds(request):
 
 
 @pytest.fixture(autouse=True)
-def _disable_throttling(settings):
+def _disable_throttling(settings, monkeypatch):
     """Lift DRF throttle rates during tests; rate-limit behaviour is tested explicitly."""
     rf = settings.REST_FRAMEWORK
     rf["DEFAULT_THROTTLE_RATES"] = {
@@ -82,6 +82,30 @@ def _disable_throttling(settings):
         "ai": "10000/minute",
     }
     rf["DEFAULT_THROTTLE_CLASSES"] = []
+    # APIView and concrete views capture throttle classes at import time.
+    # Load URL modules, then disable throttles on every APIView subclass so
+    # request tests are deterministic. Dedicated throttle tests can override
+    # the specific view class inside their own test.
+    from django.urls import get_resolver
+    from rest_framework.views import APIView
+
+    def disable_view_throttles(patterns):
+        for pattern in patterns:
+            nested_patterns = getattr(pattern, "url_patterns", None)
+            if nested_patterns is not None:
+                disable_view_throttles(nested_patterns)
+                continue
+            callback = pattern.callback
+            view_class = getattr(callback, "cls", None) or getattr(callback, "view_class", None)
+            if view_class and issubclass(view_class, APIView):
+                monkeypatch.setattr(view_class, "throttle_classes", [], raising=False)
+
+    monkeypatch.setattr(APIView, "throttle_classes", [])
+    disable_view_throttles(get_resolver().url_patterns)
     # Staff MFA enforcement is covered by dedicated tests; keep it off here so
     # role-based admin tests can authenticate without a TOTP device.
     settings.REQUIRE_MFA_FOR_STAFF = False
+    # Avoid requiring collectstatic manifest entries while rendering admin pages in tests.
+    storages = dict(settings.STORAGES)
+    storages["staticfiles"] = {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}
+    settings.STORAGES = storages

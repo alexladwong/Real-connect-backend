@@ -13,7 +13,7 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.db.models import Q
 
-from apps.calls.models import CallSession
+from apps.calls.models import CallSession, CallStatus
 from apps.calls.services import TERMINAL_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -106,6 +106,10 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
         if action not in allowed:
             await self.send_json({"type": "error", "code": "unknown_action"})
             return
+        if action in {"call.offer", "call.answer", "call.ice"}:
+            if not await self._call_accepts_signaling():
+                await self.send_json({"type": "error", "code": "call_not_active"})
+                return
         await self.channel_layer.group_send(
             self.group,
             {"type": "call.signal", "payload": content | {"from": str(self.user.pk)}},
@@ -145,6 +149,14 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
         ).first()
         if call:
             bill_call_usage(call)
+
+    @database_sync_to_async
+    def _call_accepts_signaling(self) -> bool:
+        """Only relay SDP/ICE while the call is ringing or active."""
+        return CallSession.objects.filter(
+            pk=self.call_id,
+            status__in=[CallStatus.RINGING, CallStatus.ACTIVE],
+        ).filter(Q(caller=self.user) | Q(callee=self.user)).exists()
 
     @database_sync_to_async
     def _check_participant(self) -> bool:
