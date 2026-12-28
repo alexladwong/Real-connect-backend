@@ -687,6 +687,7 @@ def test_premium_member_message_is_not_charged():
     a, b = _matched()
     premium = MembershipPlan.objects.get(tier="premium")
     sub_services.activate_subscription(user=a, plan=premium, provider="stripe")
+    starting_balance = wallet_services.balance_for(a)
     wallet_services.credit(
         user=a, amount=100, tx_type="promotional",
         idempotency_key="promo:premium-msg", description="test",
@@ -698,7 +699,7 @@ def test_premium_member_message_is_not_charged():
     messaging_services.send_message(conversation=conv, sender=a, body="premium hi", idempotency_key="premium-message")
 
     assert conv.messages.count() == 1
-    assert wallet_services.balance_for(a) == 100
+    assert wallet_services.balance_for(a) == starting_balance + 100
     assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
 
 
@@ -878,6 +879,7 @@ def test_elite_member_message_is_not_charged():
     a, b = _matched()
     elite = MembershipPlan.objects.get(tier="elite")
     sub_services.activate_subscription(user=a, plan=elite, provider="stripe")
+    starting_balance = wallet_services.balance_for(a)
     wallet_services.credit(
         user=a, amount=50, tx_type="promotional",
         idempotency_key="promo:elite-msg", description="test",
@@ -889,7 +891,7 @@ def test_elite_member_message_is_not_charged():
     messaging_services.send_message(conversation=conv, sender=a, body="elite hi", idempotency_key="elite-message")
 
     assert conv.messages.count() == 1
-    assert wallet_services.balance_for(a) == 50
+    assert wallet_services.balance_for(a) == starting_balance + 50
     assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 0
 
 
