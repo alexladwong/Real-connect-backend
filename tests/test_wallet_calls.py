@@ -154,18 +154,44 @@ def test_spend_insufficient_balance_rejected():
     ).exists()
 
 
-def test_spend_endpoint():
+def test_spend_endpoint_requires_idempotency_and_blocks_automatic_actions():
     user = make_user("w5@example.com")
     wallet_services.credit(
         user=user, amount=200, tx_type="promotional",
         idempotency_key="promo:w5", description="test credit",
     )
     client = authed("w5@example.com")
-    resp = client.post("/api/v1/wallet/spend/", {"action": "profile_boost"}, format="json")
-    assert resp.status_code == 200
-    assert resp.json()["data"]["balance"] == 150
 
-    resp = client.post("/api/v1/wallet/spend/", {"action": "nonexistent"}, format="json")
+    # Message, call-minute and boost charges are performed only by their
+    # successful domain actions; clients cannot invoke generic wallet debits.
+    resp = client.post(
+        "/api/v1/wallet/spend/",
+        {"action": "profile_boost", "idempotency_key": "boost-attempt"},
+        format="json",
+    )
+    assert resp.status_code == 400
+
+    ActionCost.objects.create(
+        key="custom_test_action", label="Custom test action", cost_points=5,
+        is_active=True,
+    )
+    payload = {"action": "custom_test_action", "idempotency_key": "custom-action-1"}
+    resp = client.post("/api/v1/wallet/spend/", payload, format="json")
+    assert resp.status_code == 200, resp.content
+    assert resp.json()["data"]["spent"] == 5
+    assert resp.json()["data"]["balance"] == 195
+
+    # A retry with the same client key returns the existing ledger result
+    # without deducting a second time.
+    resp = client.post("/api/v1/wallet/spend/", payload, format="json")
+    assert resp.status_code == 200, resp.content
+    assert resp.json()["data"]["balance"] == 195
+
+    resp = client.post(
+        "/api/v1/wallet/spend/",
+        {"action": "nonexistent", "idempotency_key": "unknown-action"},
+        format="json",
+    )
     assert resp.status_code == 400
 
 
