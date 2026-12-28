@@ -70,7 +70,7 @@ def _ensure_reference_seeds(request):
 
 
 @pytest.fixture(autouse=True)
-def _disable_throttling(settings):
+def _disable_throttling(settings, monkeypatch):
     """Lift DRF throttle rates during tests; rate-limit behaviour is tested explicitly."""
     # Replace the setting rather than mutating its nested dictionary in
     # place. DRF caches API settings and listens for Django's setting_changed
@@ -98,6 +98,6 @@ def _disable_throttling(settings):
     # production throttle configuration remains unchanged.
     from rest_framework.views import APIView
 
-    request.getfixturevalue("monkeypatch").setattr(
+    monkeypatch.setattr(
         APIView, "get_throttles", lambda self: []
     )
