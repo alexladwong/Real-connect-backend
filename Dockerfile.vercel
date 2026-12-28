@@ -39,4 +39,4 @@ RUN SECRET_KEY="real-connect-static-build-only-key-not-for-runtime-0000000000000
 
 EXPOSE 80
 
-CMD ["sh", "-c", "uvicorn config.asgi:application --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "uvicorn config.asgi:application --host 0.0.0.0 --port ${PORT:-80}"]
