@@ -1,9 +1,39 @@
+import os
+
 """Production settings."""
 import structlog
 
 from .base import *  # noqa: F401,F403
 
 DEBUG = False
+
+# Fail closed rather than silently booting production with development defaults.
+_REQUIRED_PRODUCTION_ENV = ("SECRET_KEY", "DATABASE_URL", "REDIS_URL", "ALLOWED_HOSTS")
+_missing_production_env = [
+    name for name in _REQUIRED_PRODUCTION_ENV if not os.environ.get(name, "").strip()
+]
+if _missing_production_env:
+    raise RuntimeError(
+        "Missing required production environment variables: "
+        + ", ".join(_missing_production_env)
+    )
+
+if SECRET_KEY == "dev-insecure-change-me" or len(SECRET_KEY) < 50:  # noqa: F405
+    raise RuntimeError("SECRET_KEY must be a unique, randomly generated value of at least 50 characters.")
+
+if not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS:  # noqa: F405
+    raise RuntimeError("ALLOWED_HOSTS must contain explicit production hostnames.")
+
+_database_url = os.environ["DATABASE_URL"].lower()
+if "localhost" in _database_url or "127.0.0.1" in _database_url:
+    raise RuntimeError("DATABASE_URL must point to the production database, not localhost.")
+
+_redis_url = os.environ["REDIS_URL"].lower()
+if "localhost" in _redis_url or "127.0.0.1" in _redis_url:
+    raise RuntimeError("REDIS_URL must point to the production Redis service, not localhost.")
+
+if not CORS_ALLOWED_ORIGINS:  # noqa: F405
+    raise RuntimeError("CORS_ALLOWED_ORIGINS must include the deployed frontend origin.")
 
 SECURE_SSL_REDIRECT = env.bool("SECURE_SSL_REDIRECT", default=True)  # noqa: F405
 SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=31536000)  # noqa: F405
