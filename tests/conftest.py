@@ -91,3 +91,13 @@ def _disable_throttling(settings):
     # Staff MFA enforcement is covered by dedicated tests; keep it off here so
     # role-based admin tests can authenticate without a TOTP device.
     settings.REQUIRE_MFA_FOR_STAFF = False
+
+    # APIView captures DEFAULT_THROTTLE_CLASSES when the class is imported.
+    # Updating REST_FRAMEWORK later therefore does not clear throttles already
+    # attached to APIView subclasses. Bypass them at the shared test boundary;
+    # production throttle configuration remains unchanged.
+    from rest_framework.views import APIView
+
+    request.getfixturevalue("monkeypatch").setattr(
+        APIView, "get_throttles", lambda self: []
+    )
