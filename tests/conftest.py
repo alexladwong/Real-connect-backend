@@ -23,7 +23,7 @@ def _reseed_reference_data():
     for key, label, cost, desc in (
         ("message_send", "Send a message", 1, "One point per message for free members"),
         ("audio_call_minute", "Audio call minute", 10, "Ten points per started minute for free members"),
-        ("profile_boost", "Profile boost", 50, "Boost your profile in discovery for 24 hours"),
+        ("profile_boost", "Profile boost", 50, "Elite profile boost for 30 minutes; 24-hour cooldown"),
     ):
         ActionCost.objects.update_or_create(
             key=key,
