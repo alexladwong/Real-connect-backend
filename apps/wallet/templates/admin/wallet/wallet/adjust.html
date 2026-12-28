@@ -1,0 +1,29 @@
+{% extends "admin/base_site.html" %}
+{% load i18n admin_urls %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">{% translate "Home" %}</a>
+  &rsaquo; <a href="{% url 'admin:app_list' app_label='wallet' %}">Wallet</a>
+  &rsaquo; <a href="{% url 'admin:wallet_wallet_change' wallet.pk %}">{{ wallet }}</a>
+  &rsaquo; Adjust balance
+</div>
+{% endblock %}
+{% block content %}
+<div id="content-main">
+  <h1>Adjust wallet balance</h1>
+  <p><strong>Member:</strong> {{ wallet.user }}</p>
+  <p><strong>Current balance:</strong> {{ wallet.balance }} coins</p>
+  <p>Corrections are recorded as immutable ledger entries. The balance cannot become negative.</p>
+  <form method="post" novalidate>
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <div class="form-row">{{ form.amount.errors }}{{ form.amount.label_tag }}{{ form.amount }}<div class="help">{{ form.amount.help_text }}</div></div>
+    <div class="form-row">{{ form.reason.errors }}{{ form.reason.label_tag }}{{ form.reason }}<div class="help">{{ form.reason.help_text }}</div></div>
+    {{ form.idempotency_key }}
+    <div class="submit-row">
+      <input type="submit" value="Record adjustment" class="default">
+      <a href="{% url 'admin:wallet_wallet_change' wallet.pk %}">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

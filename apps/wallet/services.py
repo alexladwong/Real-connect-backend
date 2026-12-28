@@ -2,7 +2,6 @@
 import logging
 
 from django.db import transaction
-from django.utils import timezone
 
 from apps.wallet.models import (
     ActionCost,
@@ -276,19 +275,43 @@ def adjust(*, user, amount: int, reason: str, actor=None,
     if not reason or not reason.strip():
         raise ValueError("A reason is required for wallet adjustments.")
     wallet = get_or_create_wallet(user)
-    key = idempotency_key or f"admin_adj:{user.pk}:{timezone.now().isoformat()}"
+    key = str(idempotency_key or "").strip()
+    if not key or len(key) > 160:
+        raise ValueError("A stable adjustment idempotency key of 1–160 characters is required.")
+    clean_reason = reason.strip()[:300]
+    existing = WalletTransaction.objects.filter(idempotency_key=key).first()
+    if existing:
+        if (
+            existing.user_id == user.pk
+            and existing.tx_type == TransactionType.ADMIN_ADJUSTMENT
+            and existing.amount == amount
+            and (existing.metadata_safe or {}).get("reason") == clean_reason
+            and existing.actor_id == (actor.pk if actor else None)
+        ):
+            return existing
+        raise ValueError("Adjustment reference has already been used for a different operation.")
     tx = _apply(
         wallet,
         amount=amount,
         tx_type=TransactionType.ADMIN_ADJUSTMENT,
         idempotency_key=key,
         reference=f"staff:{actor.pk if actor else 'system'}",
-        description=f"Staff adjustment: {reason.strip()[:180]}",
+        description=f"Staff adjustment: {clean_reason[:180]}",
         actor=actor,
-        metadata_safe={"reason": reason.strip()[:300], "staff_actor": str(actor.pk) if actor else ""},
+        metadata_safe={"reason": clean_reason, "staff_actor": str(actor.pk) if actor else ""},
     )
     if tx is None:
-        raise ValueError("Duplicate adjustment — already applied.")
+        existing = WalletTransaction.objects.filter(idempotency_key=key).first()
+        if (
+            existing
+            and existing.user_id == user.pk
+            and existing.tx_type == TransactionType.ADMIN_ADJUSTMENT
+            and existing.amount == amount
+            and (existing.metadata_safe or {}).get("reason") == clean_reason
+            and existing.actor_id == (actor.pk if actor else None)
+        ):
+            return existing
+        raise ValueError("Adjustment reference has already been used for a different operation.")
     return tx
 
 
