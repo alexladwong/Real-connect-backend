@@ -98,11 +98,26 @@ def test_spend_endpoint():
         idempotency_key="promo:w5", description="test credit",
     )
     client = authed("w5@example.com")
-    resp = client.post("/api/v1/wallet/spend/", {"action": "profile_boost"}, format="json", HTTP_IDEMPOTENCY_KEY="test-profile-boost")
-    assert resp.status_code == 200
-    assert resp.json()["data"]["balance"] == 150
+    balance_before = wallet_services.balance_for(user)
 
-    resp = client.post("/api/v1/wallet/spend/", {"action": "nonexistent"}, format="json", HTTP_IDEMPOTENCY_KEY="test-invalid-action")
+    # Profile boosts are billed by the successful boost action itself. The
+    # generic spend endpoint must reject a second/manual debit.
+    resp = client.post(
+        "/api/v1/wallet/spend/",
+        {"action": "profile_boost"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="test-profile-boost",
+    )
+    assert resp.status_code == 400
+    assert b"charged automatically" in resp.content
+    assert wallet_services.balance_for(user) == balance_before
+
+    resp = client.post(
+        "/api/v1/wallet/spend/",
+        {"action": "nonexistent"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="test-invalid-action",
+    )
     assert resp.status_code == 400
 
 
