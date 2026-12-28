@@ -33,7 +33,7 @@ def authed(email):
 
 # --- welcome points ---
 
-def test_registration_reward_is_500_and_profile_saves_do_not_grant():
+def test_registration_reward_is_100_and_profile_saves_do_not_grant():
     from apps.profiles.models import Profile
 
     user = make_user("w1@example.com")
@@ -44,8 +44,8 @@ def test_registration_reward_is_500_and_profile_saves_do_not_grant():
     assert wallet_services.balance_for(user) == 0
 
     tx = wallet_services.award_registration_reward(user)
-    assert tx.amount == 500
-    assert wallet_services.balance_for(user) == 500
+    assert tx.amount == 100
+    assert wallet_services.balance_for(user) == 100
     assert wallet_services.award_registration_reward(user) is None
     assert WalletTransaction.objects.filter(user=user, tx_type="welcome_grant").count() == 1
 
@@ -70,7 +70,7 @@ def test_spend_debits_and_records_ledger():
         user=user, amount=100, tx_type="promotional",
         idempotency_key="promo:w3", description="test credit",
     )
-    tx, cost = wallet_services.spend(user=user, action_key="profile_boost", reference="t1")
+    tx, cost = wallet_services.spend(user=user, action_key="profile_boost", reference="t1", idempotency_key="spend:t1")
     assert cost == 50
     assert wallet_services.balance_for(user) == 50
     assert tx.balance_after == 50
@@ -83,7 +83,7 @@ def test_spend_insufficient_balance_rejected():
     wallet = wallet_services.get_or_create_wallet(user)
     Wallet.objects.filter(pk=wallet.pk).update(balance=10)
     with pytest.raises(wallet_services.InsufficientBalance):
-        wallet_services.spend(user=user, action_key="profile_boost", reference="t2")
+        wallet_services.spend(user=user, action_key="profile_boost", reference="t2", idempotency_key="spend:t2")
     assert wallet_services.balance_for(user) == 10
     # No negative balance / no ledger row for the failed spend.
     assert not WalletTransaction.objects.filter(
@@ -98,11 +98,11 @@ def test_spend_endpoint():
         idempotency_key="promo:w5", description="test credit",
     )
     client = authed("w5@example.com")
-    resp = client.post("/api/v1/wallet/spend/", {"action": "profile_boost"}, format="json")
+    resp = client.post("/api/v1/wallet/spend/", {"action": "profile_boost"}, format="json", HTTP_IDEMPOTENCY_KEY="test-profile-boost")
     assert resp.status_code == 200
     assert resp.json()["data"]["balance"] == 150
 
-    resp = client.post("/api/v1/wallet/spend/", {"action": "nonexistent"}, format="json")
+    resp = client.post("/api/v1/wallet/spend/", {"action": "nonexistent"}, format="json", HTTP_IDEMPOTENCY_KEY="test-invalid-action")
     assert resp.status_code == 400
 
 
@@ -159,7 +159,7 @@ def test_send_message_blocks_contact_info():
 
     with pytest.raises(Exception) as exc:
         messaging_services.send_message(
-            conversation=conv, sender=a, body="text me 0772123456"
+            conversation=conv, sender=a, body="text me 0772123456", idempotency_key="contact-filter-blocked"
         )
     assert "contact" in str(exc.value).lower() or "share" in str(exc.value).lower()
     assert ContactShareAttempt.objects.filter(user=a).exists()
@@ -170,7 +170,7 @@ def test_send_message_blocks_contact_info():
         user=a, amount=1, tx_type="promotional",
         idempotency_key="promo:contact-filter-message", description="test",
     )
-    msg = messaging_services.send_message(conversation=conv, sender=a, body="hello there")
+    msg = messaging_services.send_message(conversation=conv, sender=a, body="hello there", idempotency_key="contact-filter-clean")
     assert msg.pk is not None
 
 
@@ -473,7 +473,7 @@ def test_wallet_balance_survives_missing_config():
     assert resp.status_code == 200
     data = resp.json()["data"]
     assert data["balance"] == 0
-    assert data["welcome_points"] == 500  # recreated singleton defaults
+    assert data["welcome_points"] == 100  # model default for the recreated singleton
 
 
 # --- entitlement edge cases ---
@@ -695,7 +695,7 @@ def test_premium_member_message_is_not_charged():
     ConversationMember.objects.create(conversation=conv, user=a)
     ConversationMember.objects.create(conversation=conv, user=b)
 
-    messaging_services.send_message(conversation=conv, sender=a, body="premium hi")
+    messaging_services.send_message(conversation=conv, sender=a, body="premium hi", idempotency_key="premium-message")
 
     assert conv.messages.count() == 1
     assert wallet_services.balance_for(a) == 100
@@ -735,7 +735,7 @@ def test_free_message_successful_send_charges_exactly_one_point_with_ledger():
     ConversationMember.objects.create(conversation=conv, user=a)
     ConversationMember.objects.create(conversation=conv, user=b)
 
-    messaging_services.send_message(conversation=conv, sender=a, body="ledger check")
+    messaging_services.send_message(conversation=conv, sender=a, body="ledger check", idempotency_key="ledger-message")
 
     wallet = wallet_services.get_or_create_wallet(a)
     ledger_sum = sum(t.amount for t in wallet.transactions.all())
@@ -886,7 +886,7 @@ def test_elite_member_message_is_not_charged():
     ConversationMember.objects.create(conversation=conv, user=a)
     ConversationMember.objects.create(conversation=conv, user=b)
 
-    messaging_services.send_message(conversation=conv, sender=a, body="elite hi")
+    messaging_services.send_message(conversation=conv, sender=a, body="elite hi", idempotency_key="elite-message")
 
     assert conv.messages.count() == 1
     assert wallet_services.balance_for(a) == 50
@@ -904,7 +904,7 @@ def test_failed_message_rolls_back_debit():
 
     from rest_framework.exceptions import ValidationError
     with pytest.raises(ValidationError):
-        messaging_services.send_message(conversation=conv, sender=a, body="no funds")
+        messaging_services.send_message(conversation=conv, sender=a, body="no funds", idempotency_key="no-funds-message")
 
     assert conv.messages.count() == 0
     assert wallet_services.balance_for(a) == 0
