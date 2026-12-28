@@ -16,11 +16,17 @@ DEFAULT_WEIGHTS = {
 
 
 def get_weights() -> dict[str, float]:
-    weights = {
+    """Use configured positive weights, falling back per factor to safe defaults.
+
+    New ScoringWeight rows default to 0.0. Treating such rows as a complete
+    configuration zeroed every compatibility score and removed all AI
+    discovery candidates. Zero values are treated as unset until configured.
+    """
+    configured = {
         w.factor: w.weight
-        for w in ScoringWeight.objects.filter(is_active=True)
+        for w in ScoringWeight.objects.filter(is_active=True, weight__gt=0)
     }
-    return weights or dict(DEFAULT_WEIGHTS)
+    return {**DEFAULT_WEIGHTS, **configured}
 
 
 def score_pair(user_a, user_b) -> tuple[float, dict]:
