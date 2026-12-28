@@ -59,13 +59,8 @@ def _ensure_reference_seeds(request):
     if not is_db_test:
         return
     request.getfixturevalue("db")  # ensure the test DB exists and access is unblocked
-    from apps.wallet.models import ActionCost
-
-    try:
-        if ActionCost.objects.exists():
-            return
-    except Exception:
-        return
+    # Reconcile each required key independently. A partially populated table
+    # must not suppress missing wallet costs or singleton configuration.
     _reseed_reference_data()
 
 
