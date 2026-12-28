@@ -55,6 +55,15 @@ def give_common_ground(user_a, user_b):
     return interest
 
 
+def activate_premium(user):
+    """Grant the paid entitlement required by compatibility-insight endpoints."""
+    from apps.subscriptions.models import MembershipPlan
+    from apps.subscriptions.services import activate_subscription
+
+    plan = MembershipPlan.objects.get(tier="premium")
+    activate_subscription(user=user, plan=plan, provider="stripe")
+
+
 def mock_provider(monkeypatch, texts):
     """Patch the lowest-level provider call; each call consumes one reply."""
     replies = iter(texts)
@@ -234,6 +243,7 @@ def test_match_discovery_invalid_json_retries_then_fails(monkeypatch):
 
 def test_compatibility_endpoint(monkeypatch):
     client, me = authed()
+    activate_premium(me)
     other = make_user("compat@example.com")
     give_common_ground(me, other)
 
@@ -265,6 +275,7 @@ def test_compatibility_blocked_candidate_404(monkeypatch):
 def test_compatibility_rule_fallback(monkeypatch):
     """Provider down → deterministic rule-based explanation, still 200."""
     client, me = authed()
+    activate_premium(me)
     other = make_user("fallback@example.com")
     give_common_ground(me, other)
 
