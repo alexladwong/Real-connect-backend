@@ -162,6 +162,7 @@ def test_elite_profile_boost_charges_once_and_enforces_duration_and_cooldown():
 
 
 def test_free_member_cannot_activate_elite_profile_boost():
+    from django.utils import timezone
     from rest_framework.exceptions import ValidationError
 
     from apps.profiles.boosts import activate_profile_boost
