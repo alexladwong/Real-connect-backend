@@ -1,7 +1,7 @@
 """Call serializers."""
 from rest_framework import serializers
 
-from apps.calls.models import CallSession
+from apps.calls.models import CallSession, CallType
 
 
 class CallSessionSerializer(serializers.ModelSerializer):
@@ -42,3 +42,18 @@ class CallSessionSerializer(serializers.ModelSerializer):
         if viewer and viewer.pk == obj.caller_id:
             return "outgoing"
         return "incoming"
+
+
+class CallStartSerializer(serializers.Serializer):
+    """Validate call targets before querying UUID-backed user records."""
+
+    callee_id = serializers.UUIDField(required=False)
+    user_id = serializers.UUIDField(required=False, write_only=True)
+    call_type = serializers.ChoiceField(choices=CallType.choices, required=False, default=CallType.AUDIO)
+
+    def validate(self, attrs):
+        callee_id = attrs.get("callee_id") or attrs.get("user_id")
+        if callee_id is None:
+            raise serializers.ValidationError({"callee_id": "Required."})
+        attrs["callee_id"] = callee_id
+        return attrs
