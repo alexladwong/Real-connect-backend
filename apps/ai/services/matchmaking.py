@@ -358,6 +358,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
     # profile data: JSON-array and M2M joins have differed across supported
     # database backends and were incorrectly eliminating valid candidates.
     filtered = candidates
+    logger.warning("AI discovery candidates: %s", [(str(x.id), x.profile.age, x.profile.relationship_intentions, list(x.profile.interests.values_list("id", flat=True)), list(x.profile.languages.values_list("code", flat=True)), x.profile.country_code, x.email_verified_at is not None) for x in filtered])
     age_min, age_max = merged.get("age_min"), merged.get("age_max")
     if (age_min or age_max) and not (
         int(age_min or 18) <= 18 and int(age_max or 99) >= 99
@@ -368,6 +369,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
             and candidate.profile.age >= int(age_min or 18)
             and candidate.profile.age <= int(age_max or 99)
         ]
+    logger.warning("AI discovery after age filter: %s", len(filtered))
 
     requested_intentions = set(merged.get("intentions") or [])
     if requested_intentions:
@@ -377,6 +379,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
                 getattr(candidate.profile, "relationship_intentions", None) or []
             )
         ]
+    logger.warning("AI discovery after intention filter: %s", len(filtered))
 
     if interest_ids:
         requested_interest_ids = set(interest_ids)
@@ -386,6 +389,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
                 {interest.id for interest in candidate.profile.interests.all()}
             )
         ]
+    logger.warning("AI discovery after interest filter: %s", len(filtered))
 
     language_codes = set(merged.get("languages") or [])
     if language_codes:
@@ -395,6 +399,7 @@ def discover(user, *, query_text: str, mode: str | None = None, limit: int | Non
                 {language.code for language in candidate.profile.languages.all()}
             )
         ]
+    logger.warning("AI discovery after language filter: %s", len(filtered))
 
     country_code = merged.get("country_code")
     if country_code:
