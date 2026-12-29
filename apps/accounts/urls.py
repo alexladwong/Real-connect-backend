@@ -6,6 +6,7 @@ from apps.accounts import views
 urlpatterns = [
     path("register/", views.RegisterView.as_view(), name="auth-register"),
     path("login/", views.LoginView.as_view(), name="auth-login"),
+    path("google/config/", views.GoogleAuthConfigView.as_view(), name="auth-google-config"),
     path("google/", views.GoogleLoginView.as_view(), name="auth-google"),
     path("neon/login/", views.NeonAuthLoginView.as_view(), name="auth-neon-login"),
     path("neon/link/", views.NeonAuthLinkView.as_view(), name="auth-neon-link"),
