@@ -164,6 +164,23 @@ class LoginView(ApiView):
         return api_response({"user": UserPrivateSerializer(user).data})
 
 
+class GoogleAuthConfigView(ApiView):
+    """Expose the public Google OAuth client configuration to the web client."""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        response = api_response(
+            {
+                "enabled": bool(settings.GOOGLE_CLIENT_ID),
+                # OAuth client IDs are public identifiers, never client secrets.
+                "client_id": settings.GOOGLE_CLIENT_ID or None,
+            }
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+
 class GoogleLoginView(ApiView):
     serializer_class = GoogleLoginSerializer
     permission_classes = [AllowAny]
