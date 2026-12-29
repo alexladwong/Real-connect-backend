@@ -263,6 +263,26 @@ def test_passkey_register_requires_auth():
     assert resp.status_code in (401, 403)
 
 
+# --- Google Sign-In configuration ---
+
+def test_google_auth_config_exposes_public_client_id(settings):
+    settings.GOOGLE_CLIENT_ID = "public-client-id.apps.googleusercontent.com"
+    response = APIClient().get("/api/v1/auth/google/config/")
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "enabled": True,
+        "client_id": "public-client-id.apps.googleusercontent.com",
+    }
+    assert response["Cache-Control"] == "no-store"
+
+
+def test_google_auth_config_reports_disabled_without_client_id(settings):
+    settings.GOOGLE_CLIENT_ID = ""
+    response = APIClient().get("/api/v1/auth/google/config/")
+    assert response.status_code == 200
+    assert response.json()["data"] == {"enabled": False, "client_id": None}
+
+
 # --- Google Sign-In ---
 
 GOOGLE_CLAIMS = {
