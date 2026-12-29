@@ -35,6 +35,34 @@ if "localhost" in _redis_url or "127.0.0.1" in _redis_url:
 if not CORS_ALLOWED_ORIGINS:  # noqa: F405
     raise RuntimeError("CORS_ALLOWED_ORIGINS must include the deployed frontend origin.")
 
+# Build the browser allowlists from the canonical deployment URLs as well as
+# explicit environment entries. This prevents a missing/stale CSRF list from
+# rejecting the deployed frontend or the API's own canonical Cloud Run origin.
+# Only explicit HTTPS origins are added; localhost and malformed values are
+# never trusted in production.
+from urllib.parse import urlsplit
+
+def _production_https_origin(value):
+    parsed = urlsplit((value or "").strip())
+    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        return None
+    return f"https://{parsed.netloc}"
+
+_frontend_origin = _production_https_origin(FRONTEND_URL)  # noqa: F405
+_api_origin = _production_https_origin(API_BASE_URL)  # noqa: F405
+
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys(  # noqa: F405
+    [*CORS_ALLOWED_ORIGINS, *([_frontend_origin] if _frontend_origin else [])]  # noqa: F405
+))
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(  # noqa: F405
+    [
+        *CSRF_TRUSTED_ORIGINS,  # noqa: F405
+        *CORS_ALLOWED_ORIGINS,  # noqa: F405
+        *([_frontend_origin] if _frontend_origin else []),
+        *([_api_origin] if _api_origin else []),
+    ]
+))
+
 SECURE_SSL_REDIRECT = env.bool("SECURE_SSL_REDIRECT", default=True)  # noqa: F405
 SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=31536000)  # noqa: F405
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
