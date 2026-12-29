@@ -1,7 +1,9 @@
 """ASGI entrypoint — serves HTTP and WebSocket (Channels) traffic."""
 import os
 
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.development")
+# Production ASGI servers must not silently load development DB/cache defaults.
+# Local development can explicitly override DJANGO_SETTINGS_MODULE.
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.production")
 
 import django  # noqa: E402
 
@@ -21,6 +23,6 @@ application = ProtocolTypeRouter(
         "http": http_application,
         "websocket": AllowedHostsOriginValidator(
             AuthMiddlewareStack(URLRouter(routing.websocket_urlpatterns))
-        ),
+        )
     }
 )
