@@ -295,6 +295,26 @@ class LogoutView(ApiView):
         return api_response(message="Logged out.")
 
 
+class WsTokenView(ApiView):
+    """Issues a short-lived signed token for WebSocket authentication.
+
+    The web frontend reaches the API through a same-origin proxy, so its
+    session cookie lives on the frontend domain and is never sent to the
+    WebSocket origin. This token lets Channels authenticate the upgrade
+    without weakening session-cookie CSRF protections.
+    """
+
+    permission_classes = [IsActiveAccount]
+
+    def get(self, request):
+        return api_response(
+            {
+                "token": services.sign_ws_token(request.user),
+                "expires_in": services.WS_TOKEN_TTL_SECONDS,
+            }
+        )
+
+
 class MeView(ApiView):
     permission_classes = [IsActiveAccount]
 

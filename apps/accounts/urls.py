@@ -12,6 +12,7 @@ urlpatterns = [
     path("neon/link/", views.NeonAuthLinkView.as_view(), name="auth-neon-link"),
     path("logout/", views.LogoutView.as_view(), name="auth-logout"),
     path("me/", views.MeView.as_view(), name="auth-me"),
+    path("ws-token/", views.WsTokenView.as_view(), name="auth-ws-token"),
     path("email/verify/", views.VerifyEmailView.as_view(), name="auth-email-verify"),
     path("email/resend/", views.ResendVerificationView.as_view(), name="auth-email-resend"),
     path("password/reset/", views.PasswordResetRequestView.as_view(), name="auth-password-reset"),

@@ -24,6 +24,7 @@ from apps.common.utils import get_client_ip
 
 EMAIL_VERIFICATION_TTL = timedelta(hours=24)
 PASSWORD_RESET_TTL = timedelta(hours=1)
+WS_TOKEN_TTL_SECONDS = 300
 MFA_PENDING_TTL_SECONDS = 300
 
 
@@ -269,6 +270,21 @@ def verify_mfa_token(token: str) -> User | None:
     signer = TimestampSigner(salt="mfa-pending")
     try:
         user_id = signer.unsign(token, max_age=MFA_PENDING_TTL_SECONDS)
+    except (BadSignature, SignatureExpired):
+        return None
+    return User.objects.filter(id=user_id).first()
+
+
+def sign_ws_token(user: User) -> str:
+    """Short-lived token for WebSocket auth (session cookies can't cross origins)."""
+    signer = TimestampSigner(salt="ws-auth")
+    return signer.sign(str(user.id))
+
+
+def verify_ws_token(token: str) -> User | None:
+    signer = TimestampSigner(salt="ws-auth")
+    try:
+        user_id = signer.unsign(token, max_age=WS_TOKEN_TTL_SECONDS)
     except (BadSignature, SignatureExpired):
         return None
     return User.objects.filter(id=user_id).first()
