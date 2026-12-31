@@ -251,6 +251,11 @@ def answer_call(user, call: CallSession) -> CallSession:
     call = CallSession.objects.select_for_update().get(pk=call.pk)
     if call.callee_id != user.pk:
         raise PermissionDenied("Only the callee can answer.")
+    # Answer is idempotent for the callee. A double-click or retried request
+    # after a lost HTTP response must not turn an already accepted call into
+    # a misleading 400 response.
+    if call.status == CallStatus.ACTIVE:
+        return call
     if call.status != CallStatus.RINGING:
         raise ValidationError({"detail": "This call is no longer ringing."})
     call.status = CallStatus.ACTIVE
