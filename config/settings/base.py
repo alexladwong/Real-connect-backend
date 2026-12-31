@@ -145,6 +145,7 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "apps.common.middleware.RequestIDMiddleware",
     "axes.middleware.AxesMiddleware",
+    "apps.common.middleware.PartitionedCookieMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
