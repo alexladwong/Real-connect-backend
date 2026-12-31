@@ -336,6 +336,28 @@ def test_call_reject_and_history():
 
 
 
+
+def test_call_answer_endpoint_is_idempotent_for_callee():
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+    from apps.subscriptions.models import MembershipPlan
+
+    caller, callee = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=caller, plan=premium, provider="stripe")
+    call = call_services.start_call(caller, str(callee.id))
+
+    client = authed("call_b@example.com")
+    url = f"/api/v1/calls/{call.id}/answer/"
+    first = client.post(url, {}, format="json")
+    second = client.post(url, {}, format="json")
+
+    assert first.status_code == 200, first.content
+    assert second.status_code == 200, second.content
+    call.refresh_from_db()
+    assert call.status == CallStatus.ACTIVE
+
+
 def test_video_call_allowed_for_paid_member_and_type_is_persisted():
     a, b = _matched()
     from apps.subscriptions.models import MembershipPlan
