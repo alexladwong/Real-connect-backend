@@ -2,6 +2,7 @@
 import uuid
 
 import http.cookies
+from django.middleware.csrf import CsrfViewMiddleware
 
 # CHIPS (Cookies Having Independent Partitioned State): Python 3.12's
 # http.cookies.Morsel predates the Partitioned attribute. Register it once so
@@ -44,3 +45,21 @@ class PartitionedCookieMiddleware:
             ):
                 morsel["partitioned"] = True
         return response
+
+
+class NativeClientCsrfMiddleware(CsrfViewMiddleware):
+    """CSRF middleware that tolerates native app clients.
+
+    React Native/Expo clients authenticate with the session cookie plus the
+    X-CSRFToken double-submit header but cannot send a Referer header, so
+    Django's HTTPS referer heuristic rejects every unsafe API call with
+    "CSRF Failed: Referer checking failed - no Referer." The double-submit
+    token check still runs; we only skip the referer heuristic when the
+    request carries no Referer at all. Requests that DO send a Referer are
+    validated exactly as before.
+    """
+
+    def _check_referer(self, request):
+        if not request.META.get("HTTP_REFERER") and request.path.startswith("/api/"):
+            return
+        return super()._check_referer(request)
