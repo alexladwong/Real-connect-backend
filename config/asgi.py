@@ -21,6 +21,20 @@ from config import routing  # noqa: E402
 http_application = get_asgi_application()
 
 
+class _NativeTolerantOriginValidator(OriginValidator):
+    """Allow WS handshakes with no Origin header.
+
+    Browsers always send Origin on WebSocket upgrades, so a missing Origin
+    can only come from a non-browser client (React Native/Expo). Those
+    clients still must authenticate via session cookie or signed token.
+    """
+
+    def valid_origin(self, parsed_origin):
+        if parsed_origin is None:
+            return True
+        return super().valid_origin(parsed_origin)
+
+
 def _allowed_ws_origins():
     """Explicit https origins allowed to open WebSockets.
 
@@ -40,7 +54,7 @@ def _allowed_ws_origins():
 application = ProtocolTypeRouter(
     {
         "http": http_application,
-        "websocket": OriginValidator(
+        "websocket": _NativeTolerantOriginValidator(
             AuthMiddlewareStack(
                 WsTokenAuthMiddleware(URLRouter(routing.websocket_urlpatterns))
             ),

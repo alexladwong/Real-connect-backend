@@ -10,4 +10,5 @@ urlpatterns = [
     path("profile/photos/<uuid:photo_id>/", views.PhotoDetailView.as_view(), name="profile-photo-detail"),
     path("profile/photos/<uuid:photo_id>/primary/", views.PhotoPrimaryView.as_view(), name="profile-photo-primary"),
     path("profile/preferences/", views.PreferencesView.as_view(), name="profile-preferences"),
+    path("active/", views.ActiveMembersView.as_view(), name="profile-active"),
 ]

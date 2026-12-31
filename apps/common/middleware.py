@@ -2,7 +2,9 @@
 import uuid
 
 import http.cookies
+from django.core.cache import cache
 from django.middleware.csrf import CsrfViewMiddleware
+from django.utils import timezone
 
 # CHIPS (Cookies Having Independent Partitioned State): Python 3.12's
 # http.cookies.Morsel predates the Partitioned attribute. Register it once so
@@ -45,6 +47,39 @@ class PartitionedCookieMiddleware:
             ):
                 morsel["partitioned"] = True
         return response
+
+
+class LastActiveMiddleware:
+    """Keep profile.last_active_at fresh for authenticated API activity.
+
+    Throttled to one write per user per ACTIVE_TOUCH_INTERVAL via the cache
+    so busy sessions don't turn every request into a DB write.
+    """
+
+    ACTIVE_TOUCH_INTERVAL = 300  # seconds
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        try:
+            self._touch(request)
+        except Exception:
+            pass  # activity tracking must never break a request
+        return response
+
+    def _touch(self, request):
+        user = getattr(request, "user", None)
+        if user is None or not user.is_authenticated:
+            return
+        if not request.path.startswith("/api/"):
+            return
+        key = f"last_active_touch:{user.pk}"
+        if cache.add(key, 1, timeout=self.ACTIVE_TOUCH_INTERVAL):
+            from apps.profiles.models import Profile
+
+            Profile.objects.filter(user_id=user.pk).update(last_active_at=timezone.now())
 
 
 class NativeClientCsrfMiddleware(CsrfViewMiddleware):

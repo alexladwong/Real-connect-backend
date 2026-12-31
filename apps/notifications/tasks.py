@@ -3,7 +3,6 @@ import logging
 
 from celery import shared_task
 from django.conf import settings
-from django.core.mail import send_mail
 from django.utils import timezone
 
 from apps.notifications.models import Notification, NotificationDelivery, NotificationStatus
@@ -41,16 +40,31 @@ def deliver_notification(self, notification_id: str):
             logger.warning("Notification delivery failed: %s", exc)
 
 
+def _notification_cta(notification: Notification) -> str | None:
+    data = notification.data or {}
+    frontend = settings.FRONTEND_URL.rstrip("/")
+    conv_id = data.get("conversation_id")
+    if conv_id:
+        return f"{frontend}/app/messages/{conv_id}"
+    if data.get("match_id"):
+        return f"{frontend}/app/matches"
+    return f"{frontend}/app/notifications"
+
+
 def _send_email(notification: Notification):
     pref = getattr(notification.user, "notification_preferences", None)
     if pref and not pref.email_enabled:
         raise RuntimeError("Email notifications disabled")
-    send_mail(
+    from apps.common.emailing import send_branded_email
+
+    send_branded_email(
+        to=notification.user.email,
         subject=notification.title,
-        message=notification.body or notification.title,
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=[notification.user.email],
-        fail_silently=False,
+        title=notification.title,
+        eyebrow="Real Connect",
+        paragraphs=[notification.body] if notification.body else ["You have a new update on Real Connect."],
+        cta_url=_notification_cta(notification),
+        footer_note="You're receiving this because email notifications are on for your account. Manage them in the app under More → Notifications.",
     )
 
 

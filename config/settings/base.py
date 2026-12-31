@@ -146,6 +146,7 @@ MIDDLEWARE = [
     "apps.common.middleware.RequestIDMiddleware",
     "axes.middleware.AxesMiddleware",
     "apps.common.middleware.PartitionedCookieMiddleware",
+    "apps.common.middleware.LastActiveMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -401,6 +402,11 @@ APNS_KEY_ID = env("APNS_KEY_ID", default="")
 APNS_TEAM_ID = env("APNS_TEAM_ID", default="")
 APNS_BUNDLE_ID = env("APNS_BUNDLE_ID", default="")
 APNS_PRIVATE_KEY = env("APNS_PRIVATE_KEY", default="")
+
+# Web Push (VAPID) — browser push notifications via service worker
+VAPID_PUBLIC_KEY = env("VAPID_PUBLIC_KEY", default="")
+VAPID_PRIVATE_KEY = env("VAPID_PRIVATE_KEY", default="")
+VAPID_SUBJECT = env("VAPID_SUBJECT", default="mailto:noreply@real-connection.netlify.app")
 
 # Observability
 SENTRY_DSN = env("SENTRY_DSN", default="")

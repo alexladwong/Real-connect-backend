@@ -112,7 +112,7 @@ class PushDeviceSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "is_active", "last_seen_at")
 
     def validate_platform(self, value):
-        if value not in ("android", "ios"):
+        if value not in ("android", "ios", "web"):
             raise serializers.ValidationError("Platform must be android or ios.")
         return value
 

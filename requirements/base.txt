@@ -42,6 +42,7 @@ stripe>=11.0,<13.0
 
 # HTTP clients for integrations
 httpx>=0.28,<0.29
+pywebpush>=2.0,<3.0
 
 # Neon Auth JWT verification (EdDSA / Ed25519)
 PyJWT[crypto]>=2.8,<3.0

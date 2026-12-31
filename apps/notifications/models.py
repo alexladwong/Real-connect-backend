@@ -62,8 +62,8 @@ class PushDevice(TimeStampedModel):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="push_devices"
     )
-    token = models.CharField(max_length=512)
-    platform = models.CharField(max_length=10, choices=[("android", "Android"), ("ios", "iOS")])
+    token = models.CharField(max_length=2048)
+    platform = models.CharField(max_length=10, choices=[("android", "Android"), ("ios", "iOS"), ("web", "Web")])
     is_active = models.BooleanField(default=True)
     last_seen_at = models.DateTimeField(auto_now=True)
 
