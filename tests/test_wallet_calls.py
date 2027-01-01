@@ -1,5 +1,8 @@
 """Wallet/points, contact filter, and audio-call entitlement tests."""
+from datetime import timedelta
+
 import pytest
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import AccountStatus, User
@@ -334,6 +337,28 @@ def test_call_reject_and_history():
     results = resp.json()["data"]["results"]
     assert any(c["id"] == str(call.id) for c in results)
 
+
+
+
+def test_call_answer_endpoint_is_idempotent_for_callee():
+    from apps.calls import services as call_services
+    from apps.calls.models import CallStatus
+    from apps.subscriptions.models import MembershipPlan
+
+    caller, callee = _matched()
+    premium = MembershipPlan.objects.get(tier="premium")
+    sub_services.activate_subscription(user=caller, plan=premium, provider="stripe")
+    call = call_services.start_call(caller, str(callee.id))
+
+    client = authed("call_b@example.com")
+    url = f"/api/v1/calls/{call.id}/answer/"
+    first = client.post(url, {}, format="json")
+    second = client.post(url, {}, format="json")
+
+    assert first.status_code == 200, first.content
+    assert second.status_code == 200, second.content
+    call.refresh_from_db()
+    assert call.status == CallStatus.ACTIVE
 
 
 def test_video_call_allowed_for_paid_member_and_type_is_persisted():
@@ -964,3 +989,144 @@ def test_concurrent_message_sends_charge_each_accepted_message_once():
     assert conv.messages.count() == 4
     assert wallet_services.balance_for(a) == 6
     assert WalletTransaction.objects.filter(user=a, tx_type="spend").count() == 4
+
+
+# --- membership coin allowance regression coverage ---
+
+def test_premium_monthly_coin_allowance_is_granted_once_per_calendar_month():
+    from apps.subscriptions.models import MembershipPlan
+
+    user = make_user("allowance-premium@example.com")
+    premium = MembershipPlan.objects.get(tier="premium")
+
+    first = sub_services.activate_subscription(
+        user=user,
+        plan=premium,
+        provider="stripe",
+        provider_subscription_id="sub-premium-monthly-allowance",
+    )
+    retry = sub_services.activate_subscription(
+        user=user,
+        plan=premium,
+        provider="stripe",
+        provider_subscription_id="sub-premium-monthly-allowance",
+    )
+
+    assert first.pk == retry.pk
+    assert wallet_services.balance_for(user) == 400
+    assert WalletTransaction.objects.filter(
+        user=user,
+        idempotency_key=f"membership_allowance:{user.pk}:{timezone.localdate():%Y-%m}",
+    ).count() == 1
+
+
+def test_premium_to_elite_upgrade_credits_only_500_coin_difference_once():
+    from apps.subscriptions.models import MembershipPlan
+
+    user = make_user("allowance-upgrade@example.com")
+    premium = MembershipPlan.objects.get(tier="premium")
+    elite = MembershipPlan.objects.get(tier="elite")
+    period_start = timezone.now()
+    period_end = period_start + timedelta(days=365)
+
+    subscription = sub_services.activate_subscription(
+        user=user,
+        plan=premium,
+        provider="stripe",
+        provider_subscription_id="sub-premium-to-elite",
+        period_start=period_start,
+        period_end=period_end,
+    )
+    upgraded = sub_services.activate_subscription(
+        user=user,
+        plan=elite,
+        provider="stripe",
+        provider_subscription_id="sub-premium-to-elite",
+        period_start=period_start,
+        period_end=period_end,
+    )
+    sub_services.activate_subscription(
+        user=user,
+        plan=elite,
+        provider="stripe",
+        provider_subscription_id="sub-premium-to-elite",
+        period_start=period_start,
+        period_end=period_end,
+    )
+
+    assert upgraded.pk == subscription.pk
+    assert wallet_services.balance_for(user) == 900
+    assert WalletTransaction.objects.filter(
+        user=user,
+        idempotency_key=f"membership_allowance_upgrade:{user.pk}:{timezone.localdate():%Y-%m}",
+        amount=500,
+    ).count() == 1
+
+
+def test_annual_subscription_receives_each_month_allowance_while_active():
+    from dateutil.relativedelta import relativedelta
+    from apps.subscriptions.models import MembershipPlan
+    from apps.subscriptions.services import _grant_membership_coins
+
+    user = make_user("allowance-annual@example.com")
+    elite = MembershipPlan.objects.get(tier="elite")
+    now = timezone.now()
+    subscription = sub_services.activate_subscription(
+        user=user,
+        plan=elite,
+        provider="stripe",
+        provider_subscription_id="sub-elite-annual-allowance",
+        period_start=now,
+        period_end=now + relativedelta(years=1),
+    )
+    next_month = timezone.localdate() + relativedelta(months=1)
+
+    _grant_membership_coins(subscription, grant_month=next_month)
+    _grant_membership_coins(subscription, grant_month=next_month)
+
+    assert wallet_services.balance_for(user) == 1800
+    assert WalletTransaction.objects.filter(
+        user=user,
+        idempotency_key=f"membership_allowance:{user.pk}:{next_month:%Y-%m}",
+        amount=900,
+    ).count() == 1
+
+
+@pytest.mark.parametrize("tier", ["premium", "elite"])
+@pytest.mark.parametrize("call_type", ["audio", "video"])
+def test_paid_membership_audio_and_video_calls_never_deduct_coins(tier, call_type):
+    from apps.calls import services as call_services
+    from apps.subscriptions.models import MembershipPlan
+
+    caller, callee = _matched()
+    plan = MembershipPlan.objects.get(tier=tier)
+    sub_services.activate_subscription(user=caller, plan=plan, provider="stripe")
+    starting_balance = wallet_services.balance_for(caller)
+
+    call = call_services.start_call(caller, str(callee.id), call_type=call_type)
+    call = call_services.answer_call(callee, call)
+    call_services.bill_call_usage(
+        call,
+        now=call.answered_at + timedelta(seconds=125),
+    )
+    call.refresh_from_db()
+
+    assert call.status == "active"
+    assert call.billed_minutes == 0
+    assert wallet_services.balance_for(caller) == starting_balance
+    assert not WalletTransaction.objects.filter(
+        user=caller,
+        tx_type="spend",
+        reference=str(call.pk),
+    ).exists()
+
+
+def test_elite_profile_boost_policy_is_30_minutes_with_24_hour_cooldown():
+    from apps.profiles.boosts import _boost_policy
+    from apps.subscriptions.models import MembershipPlan
+
+    user = make_user("elite-boost-policy@example.com")
+    elite = MembershipPlan.objects.get(tier="elite")
+    sub_services.activate_subscription(user=user, plan=elite, provider="stripe")
+
+    assert _boost_policy(user) == (30, 24)
