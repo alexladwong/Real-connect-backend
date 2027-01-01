@@ -1096,7 +1096,6 @@ def test_annual_subscription_receives_each_month_allowance_while_active():
 @pytest.mark.parametrize("call_type", ["audio", "video"])
 def test_paid_membership_audio_and_video_calls_never_deduct_coins(tier, call_type):
     from apps.calls import services as call_services
-    from apps.calls.models import CallType
     from apps.subscriptions.models import MembershipPlan
 
     caller, callee = _matched()
