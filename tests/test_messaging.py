@@ -230,7 +230,7 @@ async def test_websocket_send_and_receive():
 
     communicator = WebsocketCommunicator(
         application, f"/ws/conversations/{conv_id}/",
-        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost")],
+        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost:3000")],
     )
     connected, _ = await communicator.connect()
     assert connected
@@ -273,7 +273,7 @@ async def test_websocket_rejects_non_member():
 
     communicator = WebsocketCommunicator(
         application, f"/ws/conversations/{conv_id}/",
-        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost")],
+        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost:3000")],
     )
     connected, code = await communicator.connect()
     assert not connected
@@ -296,7 +296,7 @@ async def _ws_connect(user, conv_id):
     session_key = await _session()
     communicator = WebsocketCommunicator(
         application, f"/ws/conversations/{conv_id}/",
-        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost")],
+        headers=[(b"cookie", f"sessionid={session_key}".encode()), (b"origin", b"http://localhost:3000")],
     )
     connected, _ = await communicator.connect()
     assert connected
