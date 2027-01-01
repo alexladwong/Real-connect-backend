@@ -1090,3 +1090,44 @@ def test_annual_subscription_receives_each_month_allowance_while_active():
         idempotency_key=f"membership_allowance:{user.pk}:{next_month:%Y-%m}",
         amount=900,
     ).count() == 1
+
+
+@pytest.mark.parametrize("tier", ["premium", "elite"])
+@pytest.mark.parametrize("call_type", ["audio", "video"])
+def test_paid_membership_audio_and_video_calls_never_deduct_coins(tier, call_type):
+    from apps.calls import services as call_services
+    from apps.calls.models import CallType
+    from apps.subscriptions.models import MembershipPlan
+
+    caller, callee = _matched()
+    plan = MembershipPlan.objects.get(tier=tier)
+    sub_services.activate_subscription(user=caller, plan=plan, provider="stripe")
+    starting_balance = wallet_services.balance_for(caller)
+
+    call = call_services.start_call(caller, str(callee.id), call_type=call_type)
+    call = call_services.answer_call(callee, call)
+    call_services.bill_call_usage(
+        call,
+        now=call.answered_at + timedelta(seconds=125),
+    )
+    call.refresh_from_db()
+
+    assert call.status == "active"
+    assert call.billed_minutes == 0
+    assert wallet_services.balance_for(caller) == starting_balance
+    assert not WalletTransaction.objects.filter(
+        user=caller,
+        tx_type="spend",
+        reference=str(call.pk),
+    ).exists()
+
+
+def test_elite_profile_boost_policy_is_30_minutes_with_24_hour_cooldown():
+    from apps.profiles.boosts import _boost_policy
+    from apps.subscriptions.models import MembershipPlan
+
+    user = make_user("elite-boost-policy@example.com")
+    elite = MembershipPlan.objects.get(tier="elite")
+    sub_services.activate_subscription(user=user, plan=elite, provider="stripe")
+
+    assert _boost_policy(user) == (30, 24)
